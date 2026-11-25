@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f8f6f1" />
+    <title>Beau-Sense — Parlour workspace</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="auth-shell" id="authRoot"></main>
+    <div class="app-shell" id="appShell" hidden>
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#" aria-label="Beau-Sense home">
+          <span class="brand-mark" id="tenantBrandMark">b<span>.</span></span>
+          <span class="brand-copy"><strong id="brandName">Beau-Sense</strong><small>BEAUTY STUDIO</small></span>
+        </a>
+        <div class="branch-switch">
+          <span class="branch-avatar">B</span>
+          <div class="branch-copy"><strong>Current branch</strong><select id="branchSelector" aria-label="Select branch"></select></div>
+        </div>
+        <nav id="navigation" aria-label="Main navigation"></nav>
+        <div class="sidebar-bottom">
+          <div class="plan-card">
+            <div class="plan-icon">✦</div>
+            <strong>Make every visit count</strong>
+            <span>Your studio is looking lovely today.</span>
+          </div>
+          <button class="user-profile" id="userProfile">
+            <span class="user-avatar">AS</span>
+            <span><strong>Ananya Sen</strong><small>Studio owner</small></span>
+            <span class="more">···</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main-shell">
+        <header class="topbar">
+          <button class="icon-button mobile-menu" id="mobileMenu" aria-label="Open menu">☰</button>
+          <button class="icon-button sidebar-toggle" id="sidebarToggle" aria-label="Collapse navigation" aria-expanded="true">‹</button>
+          <div class="breadcrumbs"><span>Beau-Sense Studio</span><span class="crumb-slash">/</span><strong id="crumb">Overview</strong></div>
+          <div class="topbar-actions">
+            <form class="global-search" id="globalSearchForm" role="search">
+              <input id="globalSearch" type="search" placeholder="Search anything..." autocomplete="off" aria-label="Search anything" />
+              <button class="search-button global-search-button" type="submit" aria-label="Search">⌕</button>
+              <kbd>⌘ K</kbd>
+            </form>
+            <div class="notification-area">
+              <button class="icon-button notification-button" id="notificationButton" aria-label="Notifications" aria-expanded="false" aria-controls="notificationPanel">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+                <span class="notification-count" id="notificationCount" hidden></span>
+              </button>
+              <section class="notification-panel" id="notificationPanel" aria-label="Notifications" hidden>
+                <div class="notification-panel-header"><strong>Notifications</strong><span id="notificationSummary"></span></div>
+                <div class="notification-list" id="notificationList"></div>
+                <button class="notification-view-all" id="notificationViewAll" type="button">View all reminders</button>
+              </section>
+            </div>
+            <span class="topbar-divider"></span>
+            <span class="today-label" id="todayLabel"></span>
+          </div>
+        </header>
+        <section class="page-content" id="pageContent"></section>
+      </main>
+    </div>
+    <div id="modalRoot"></div>
+    <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>
