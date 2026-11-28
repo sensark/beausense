@@ -866,3 +866,75 @@ table { font-size: 14px; }
   .profile-modal .modal-footer { gap: 7px; padding: 12px 15px; }
   .profile-modal .modal-footer .button { flex: 1 1 40%; padding: 8px 10px; white-space: normal; }
 }
+
+.bill-breakup {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid #e9e4d9;
+  border-radius: 12px;
+  background: #fbf9f4;
+}
+.bill-breakup-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.bill-breakup-header strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.bill-breakup-header span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.bill-breakup-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bill-breakup-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bill-breakup-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.bill-breakup-row small {
+  color: var(--muted);
+}
+.bill-breakup-row.is-subtotal {
+  padding-top: 6px;
+  border-top: 1px dashed #dfd9cc;
+}
+.bill-breakup-row.is-discount {
+  color: #355a4d;
+}
+.bill-breakup-row.is-total {
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1.5px solid #d5cfc1;
+  font-size: 14px;
+  font-weight: 700;
+}
+.bill-breakup-row.is-payment {
+  font-size: 11px;
+  color: var(--muted);
+}
+.bill-breakup-note {
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: #a94438;
+}
+@media (max-width: 560px) {
+  .modal-footer { flex-wrap: wrap; }
+  .bill-breakup-header { flex-wrap: wrap; }
+}
