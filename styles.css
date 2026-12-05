@@ -340,12 +340,31 @@ h1 { margin-bottom: 5px; font-family: 'Playfair Display', serif; font-size: 29px
 .form-field.full { grid-column: 1/-1; }
 .form-field label { color: #72756e; font-size: 9px; font-weight: 600; }
 .form-control { width: 100%; border: 1px solid #e9e7e1; border-radius: 6px; background: white; color: var(--ink); font-size: 10px; padding: 9px 10px; }
-.date-entry-pair { display: grid; grid-template-columns: minmax(0,1fr) 132px; gap: 6px; min-width: 0; }
-.date-entry-pair input[type="date"] { min-width: 0; padding: 7px; }
+.date-entry-pair { position: relative; display: flex; align-items: center; min-width: 0; }
+.form-field .date-entry-pair, .table-toolbar:has(#reportMonth) .date-entry-pair { width: 100%; }
+.date-entry-pair .date-entry-text { width: 100%; padding-right: 36px; }
+.date-entry-pair .date-entry-text.filter-select { width: 145px; }
+.table-toolbar:has(#reportMonth) .date-entry-pair .date-entry-text.filter-select { width: 100%; }
+.date-entry-trigger { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: #676a64; cursor: pointer; padding: 0; }
+.date-entry-trigger:hover, .date-entry-trigger:focus-visible { background: #f5f2ed; color: var(--ink); outline: none; }
+.date-entry-trigger svg { width: 15px; height: 15px; }
+.date-entry-picker { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
 textarea.form-control { min-height: 65px; resize: vertical; line-height: 1.5; }
+#whatsappTemplateSettings .form-grid { align-items: start; gap: 16px 14px; }
 #whatsappTemplateSettings textarea.form-control { min-height: 84px; font-size: 12px; }
 #whatsappTemplateSettings .form-field label { font-size: 11px; }
 #whatsappTemplateSettings .form-hint { font-size: 10px; }
+.whatsapp-business-panel .panel-header .status { flex-shrink: 0; white-space: nowrap; }
+.whatsapp-business-panel .section-label { margin: 20px 0 8px; }
+.whatsapp-section-hint { margin: 8px 0 0; }
+.whatsapp-toggle-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.whatsapp-check { display: flex; flex-direction: row; align-items: center; gap: 9px; min-height: 38px; padding: 8px 12px; border: 1px solid var(--border-control); border-radius: var(--radius-control); background: #fcfbf9; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; }
+.whatsapp-check input { margin: 0; flex-shrink: 0; }
+.whatsapp-timing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.whatsapp-template-list { display: grid; gap: 12px; margin-top: 12px; }
+.whatsapp-template-row { padding: 12px 14px; border: 1px solid #f0ece5; border-radius: 10px; background: #fcfbf9; }
+.whatsapp-template-title { margin-bottom: 10px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.whatsapp-meta-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(130px, .6fr); gap: 12px; }
 .select-search-native { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; clip-path: inset(50%) !important; white-space: nowrap !important; border: 0 !important; }
 .searchable-select-wrapper { position: relative; min-width: 0; }
 .searchable-select-wrapper.is-form-control, .searchable-select-wrapper.is-branch { width: 100%; }
@@ -558,6 +577,7 @@ textarea.form-control { min-height: 65px; resize: vertical; line-height: 1.5; }
   .table-toolbar:has(#reportMonth) { grid-template-columns: 1fr; }
   .inline-search { flex: 1; min-width: 120px; }
   .form-grid { grid-template-columns: 1fr; }
+  .whatsapp-toggle-grid, .whatsapp-timing-grid, .whatsapp-meta-grid { grid-template-columns: 1fr; }
   .form-field.full { grid-column: auto; }
   .service-choice-list { grid-template-columns: 1fr; }
   .modal-backdrop { padding: 10px; }

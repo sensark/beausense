@@ -22,8 +22,9 @@ test('date input rejects malformed and impossible calendar dates',()=>{
   assert.equal(context.parseDateEntry('29 02 2023'),null);
 });
 
-test('date input includes a manual field and a native calendar picker',()=>{
+test('date input renders a single manual field with a calendar trigger',()=>{
   const markup=context.dateEntryMarkup('form-date','date','2024-02-29');
   assert.match(markup,/type="text"[^>]+placeholder="DD MM YYYY"/);
-  assert.match(markup,/type="date" aria-label="Choose date from calendar" value="2024-02-29"/);
+  assert.match(markup,/class="date-entry-trigger" aria-label="Choose date from calendar"/);
+  assert.match(markup,/class="date-entry-picker" type="date"[^>]+value="2024-02-29"/);
 });
