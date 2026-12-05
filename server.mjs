@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDatabase, createDatabaseRouter, withDatabase } from './db.mjs';
 import { decryptSecret, encryptSecret, getCredentialKey } from './tenant-secrets.mjs';
+import { localDateParts, localDateTimeToUtc, normalizeWhatsAppRecipient, sendWhatsAppTemplate } from './whatsapp.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
@@ -54,6 +55,9 @@ if (!platformDatabaseConfig.user || !platformDatabaseConfig.database) throw new 
 const platformDatabase = createDatabase(platformDatabaseConfig);
 const database = createDatabaseRouter(platformDatabase);
 const credentialKey = localSharedDatabase ? null : getCredentialKey(process.env.MAISON_CREDENTIALS_KEY);
+const whatsappCredentialKey = credentialKey || (process.env.MAISON_CREDENTIALS_KEY ? getCredentialKey(process.env.MAISON_CREDENTIALS_KEY) : null);
+const whatsappGraphApiVersion = process.env.WHATSAPP_GRAPH_API_VERSION || 'v23.0';
+if (!/^v\d+\.\d+$/.test(whatsappGraphApiVersion)) throw new Error('WHATSAPP_GRAPH_API_VERSION must look like v23.0.');
 const tenantDatabases = new Map();
 const tableOptions = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
 const platformSchema = [
@@ -163,6 +167,29 @@ const tenantSchema = [
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (studio_id, branch_id, backup_date),
     CONSTRAINT branch_backups_branch_fk FOREIGN KEY (studio_id, branch_id) REFERENCES studio_branches(studio_id, id) ON DELETE CASCADE
+  ) ${tableOptions}`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_config (
+    studio_id INT PRIMARY KEY,
+    phone_number_id VARCHAR(32) NOT NULL,
+    access_token_enc TEXT NOT NULL,
+    automation_json LONGTEXT NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT whatsapp_config_studio_fk FOREIGN KEY (studio_id) REFERENCES tenant_studios(id) ON DELETE CASCADE
+  ) ${tableOptions}`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_deliveries (
+    studio_id INT NOT NULL,
+    branch_id VARCHAR(64) NOT NULL,
+    event_key VARCHAR(191) NOT NULL,
+    event_type VARCHAR(32) NOT NULL,
+    record_id VARCHAR(191) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    attempts INT NOT NULL DEFAULT 0,
+    meta_message_id VARCHAR(191) NOT NULL DEFAULT '',
+    last_error VARCHAR(500) NOT NULL DEFAULT '',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (studio_id, branch_id, event_key),
+    KEY whatsapp_deliveries_pending_idx (studio_id, branch_id, status, event_type),
+    CONSTRAINT whatsapp_deliveries_branch_fk FOREIGN KEY (studio_id, branch_id) REFERENCES studio_branches(studio_id, id) ON DELETE CASCADE
   ) ${tableOptions}`
 ];
 for (const statement of platformSchema) await platformDatabase.exec(statement);
@@ -500,8 +527,10 @@ async function loadBranchState(studioId, branchId) {
   return state;
 }
 
-async function saveBranchState(studioId, branchId, state, actor = null) {
+async function saveBranchState(studioId, branchId, state, actor = null, { enqueueNewBills = false } = {}) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) throw Object.assign(new Error('State must be a JSON object.'), { status: 400 });
+  const previousBills = enqueueNewBills ? await loadBranchState(studioId, branchId).then((current) => current.bills || []) : [];
+  const previousBillIds = new Set(previousBills.map((bill) => String(bill.id)));
   const allowedCollections = new Set([
     'customers', 'appointments', 'services', 'products', 'staff', 'bills', 'expenses',
     'reminders', 'memberships', 'offers', 'activity', 'suppliers', 'closings',
@@ -561,11 +590,254 @@ async function saveBranchState(studioId, branchId, state, actor = null) {
         for(const [index,item] of state.services.entries())await insertCollections.run(studioId,branch.id,'services',String(item.id??item.name??index),JSON.stringify(item));
       }
     }
+    if(enqueueNewBills) {
+      const config=await database.prepare('SELECT automation_json FROM whatsapp_config WHERE studio_id=?').get(studioId);
+      let billMessagesEnabled=false;
+      try { billMessagesEnabled=Boolean(JSON.parse(config?.automation_json||'{}').billEnabled); }
+      catch(error) { console.error(`Invalid WhatsApp automation settings for studio ${studioId}.`,error); }
+      if(billMessagesEnabled) {
+        const enqueue=database.prepare(`INSERT IGNORE INTO whatsapp_deliveries(studio_id,branch_id,event_key,event_type,record_id,status)
+          VALUES(?,?,?,'bill',?,'pending')`);
+        for(const bill of state.bills||[]) {
+          const billId=String(bill?.id||'');
+          if(billId&&!previousBillIds.has(billId)&&!bill.cancelled) {
+            await enqueue.run(studioId,branchId,`bill:${billId}`,billId);
+          }
+        }
+      }
+    }
     const backupDate = new Date().toISOString().slice(0, 10);
     await database.prepare(`INSERT INTO branch_backups(studio_id,branch_id,backup_date,payload) VALUES(?,?,?,?)
       ON DUPLICATE KEY UPDATE payload=VALUES(payload),updated_at=CURRENT_TIMESTAMP`).run(studioId,branchId,backupDate,JSON.stringify(state));
     await database.prepare(`DELETE FROM branch_backups WHERE studio_id = ? AND branch_id = ? AND ${backupRetention}`).run(studioId,branchId,backupDate);
   });
+}
+
+const whatsappTemplateKeys=['appointment','birthday','anniversary','bill'];
+function defaultWhatsAppAutomation() {
+  return {
+    appointmentsEnabled:false,
+    appointmentLeadHours:24,
+    birthdayEnabled:false,
+    anniversaryEnabled:false,
+    billEnabled:false,
+    greetingTime:'09:00',
+    timeZone:'Asia/Kolkata',
+    templates:Object.fromEntries(whatsappTemplateKeys.map((key)=>[key,{name:'',languageCode:'en_US'}]))
+  };
+}
+
+function whatsappConfigForApi(row) {
+  const defaults=defaultWhatsAppAutomation();
+  let automation={};
+  try { automation=JSON.parse(row?.automation_json||'{}'); }
+  catch(error) { console.error('Stored WhatsApp automation settings are invalid.',error); }
+  return {
+    configured:Boolean(row?.access_token_enc),
+    phoneNumberId:row?.phone_number_id||'',
+    automation:{
+      ...defaults,
+      ...automation,
+      templates:{...defaults.templates,...(automation.templates||{})}
+    }
+  };
+}
+
+function validateWhatsAppAutomation(value, existing) {
+  const input=value&&typeof value==='object'&&!Array.isArray(value)?value:{};
+  const base=existing||defaultWhatsAppAutomation();
+  const automation={
+    appointmentsEnabled:input.appointmentsEnabled===undefined?Boolean(base.appointmentsEnabled):input.appointmentsEnabled===true,
+    appointmentLeadHours:Number(input.appointmentLeadHours??base.appointmentLeadHours),
+    birthdayEnabled:input.birthdayEnabled===undefined?Boolean(base.birthdayEnabled):input.birthdayEnabled===true,
+    anniversaryEnabled:input.anniversaryEnabled===undefined?Boolean(base.anniversaryEnabled):input.anniversaryEnabled===true,
+    billEnabled:input.billEnabled===undefined?Boolean(base.billEnabled):input.billEnabled===true,
+    greetingTime:String(input.greetingTime??base.greetingTime),
+    timeZone:String(input.timeZone??base.timeZone),
+    templates:{}
+  };
+  if(!Number.isInteger(automation.appointmentLeadHours)||automation.appointmentLeadHours<1||automation.appointmentLeadHours>720) {
+    throw Object.assign(new Error('Appointment reminder lead time must be from 1 to 720 hours.'),{status:400});
+  }
+  if(!/^\d{2}:\d{2}$/.test(automation.greetingTime)||Number(automation.greetingTime.slice(0,2))>23||Number(automation.greetingTime.slice(3))>59) {
+    throw Object.assign(new Error('Choose a valid local greeting time.'),{status:400});
+  }
+  try { new Intl.DateTimeFormat('en',{timeZone:automation.timeZone}); }
+  catch { throw Object.assign(new Error('Enter a valid IANA time zone, such as Asia/Kolkata.'),{status:400}); }
+  for(const key of whatsappTemplateKeys) {
+    const candidate=input.templates?.[key]||base.templates?.[key]||{};
+    const name=String(candidate.name||'').trim();
+    const languageCode=String(candidate.languageCode||'en_US').trim();
+    if(name&&!/^[a-z0-9_]{1,512}$/.test(name))throw Object.assign(new Error(`The approved ${key} template name must use lowercase letters, numbers and underscores.`),{status:400});
+    if(!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(languageCode))throw Object.assign(new Error(`The ${key} template language code is invalid.`),{status:400});
+    automation.templates[key]={name,languageCode};
+  }
+  return automation;
+}
+
+async function saveWhatsAppConfig(studioId, body) {
+  if(!body||typeof body!=='object'||Array.isArray(body))throw Object.assign(new Error('WhatsApp settings must be a JSON object.'),{status:400});
+  const row=await database.prepare('SELECT phone_number_id,access_token_enc,automation_json FROM whatsapp_config WHERE studio_id=?').get(studioId);
+  const current=whatsappConfigForApi(row);
+  const phoneNumberId=String(body.phoneNumberId??row?.phone_number_id??'').trim();
+  if(phoneNumberId&&!/^\d{5,32}$/.test(phoneNumberId))throw Object.assign(new Error('Enter the numeric WhatsApp phone number ID from Meta API Setup.'),{status:400});
+  const automation=validateWhatsAppAutomation(body.automation,current.automation);
+  const accessToken=typeof body.accessToken==='string'?body.accessToken.trim():'';
+  if(accessToken.length>4096)throw Object.assign(new Error('The WhatsApp access token is too long.'),{status:400});
+  if(accessToken&&!whatsappCredentialKey)throw Object.assign(new Error('Configure MAISON_CREDENTIALS_KEY before saving WhatsApp credentials.'),{status:503});
+  const encryptedToken=accessToken?encryptSecret(accessToken,whatsappCredentialKey):row?.access_token_enc||'';
+  const enabledTemplates=[
+    automation.appointmentsEnabled&&'appointment',
+    automation.birthdayEnabled&&'birthday',
+    automation.anniversaryEnabled&&'anniversary',
+    automation.billEnabled&&'bill'
+  ].filter(Boolean);
+  if(enabledTemplates.length&&(!phoneNumberId||!encryptedToken)) {
+    throw Object.assign(new Error('Add the Meta phone number ID and access token before enabling automatic messages.'),{status:400});
+  }
+  for(const key of enabledTemplates) {
+    if(!automation.templates[key].name)throw Object.assign(new Error(`Add the approved Meta template name for ${key} messages before enabling them.`),{status:400});
+  }
+  await database.prepare(`INSERT INTO whatsapp_config(studio_id,phone_number_id,access_token_enc,automation_json)
+    VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE phone_number_id=VALUES(phone_number_id),access_token_enc=VALUES(access_token_enc),
+    automation_json=VALUES(automation_json),updated_at=CURRENT_TIMESTAMP`).run(studioId,phoneNumberId,encryptedToken,JSON.stringify(automation));
+  await database.prepare("UPDATE whatsapp_deliveries SET status='pending',attempts=0,last_error='',updated_at=CURRENT_TIMESTAMP WHERE studio_id=? AND status='failed'").run(studioId);
+  return whatsappConfigForApi({phone_number_id:phoneNumberId,access_token_enc:encryptedToken,automation_json:JSON.stringify(automation)});
+}
+
+async function whatsAppConfigForSending(studioId) {
+  const row=await database.prepare('SELECT phone_number_id,access_token_enc,automation_json FROM whatsapp_config WHERE studio_id=?').get(studioId);
+  if(!row?.access_token_enc)return null;
+  if(!whatsappCredentialKey)throw new Error('Configure MAISON_CREDENTIALS_KEY to decrypt WhatsApp credentials.');
+  return {
+    ...whatsappConfigForApi(row),
+    accessToken:decryptSecret(row.access_token_enc,whatsappCredentialKey)
+  };
+}
+
+async function sendAutomatedWhatsApp({studioId,branchId,eventKey,eventType,recordId,customer,parameters,config}) {
+  if(!customer?.whatsappConsent||!normalizeWhatsAppRecipient(customer.whatsapp||customer.phone)) {
+    await database.prepare(`UPDATE whatsapp_deliveries SET status='skipped',last_error=?,updated_at=CURRENT_TIMESTAMP
+      WHERE studio_id=? AND branch_id=? AND event_key=? AND status IN ('pending','failed')`).run(
+      customer?.whatsappConsent?'Customer WhatsApp number is invalid.':'Customer has not opted in to WhatsApp messages.',
+      studioId,branchId,eventKey
+    );
+    return;
+  }
+  await database.prepare(`INSERT IGNORE INTO whatsapp_deliveries(studio_id,branch_id,event_key,event_type,record_id,status)
+    VALUES(?,?,?,?,?,'pending')`).run(studioId,branchId,eventKey,eventType,recordId);
+  const claim=await database.prepare(`UPDATE whatsapp_deliveries SET status='sending',attempts=attempts+1,last_error='',updated_at=CURRENT_TIMESTAMP
+    WHERE studio_id=? AND branch_id=? AND event_key=? AND attempts<5
+    AND (status IN ('pending','failed') OR (status='sending' AND updated_at<DATE_SUB(CURRENT_TIMESTAMP,INTERVAL 5 MINUTE)))`).run(studioId,branchId,eventKey);
+  if(!claim.changes)return;
+  try {
+    const template=config.automation.templates[eventType];
+    const sent=await sendWhatsAppTemplate({
+      phoneNumberId:config.phoneNumberId,
+      accessToken:config.accessToken,
+      graphApiVersion:whatsappGraphApiVersion,
+      recipient:customer.whatsapp||customer.phone,
+      templateName:template.name,
+      languageCode:template.languageCode,
+      parameters
+    });
+    await database.prepare(`UPDATE whatsapp_deliveries SET status='sent',meta_message_id=?,last_error='',updated_at=CURRENT_TIMESTAMP
+      WHERE studio_id=? AND branch_id=? AND event_key=?`).run(sent.messageId,studioId,branchId,eventKey);
+  } catch(error) {
+    const message=String(error?.message||'WhatsApp delivery failed.').slice(0,500);
+    await database.prepare(`UPDATE whatsapp_deliveries SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP
+      WHERE studio_id=? AND branch_id=? AND event_key=?`).run(message,studioId,branchId,eventKey);
+    console.error(`Automated WhatsApp delivery failed for studio ${studioId}, event ${eventKey}: ${message}`);
+  }
+}
+
+function customerForMessage(state, record) {
+  return state.customers.find((customer)=>customer.id===record.customerId)
+    ||state.customers.find((customer)=>customer.name===record.customer)
+    ||(record.phone?{name:record.customer,phone:record.phone}:null);
+}
+
+async function runWhatsAppAutomation(now=new Date()) {
+  const studios=await platformDatabase.prepare("SELECT id FROM studios WHERE is_platform=0 AND status='active'").all();
+  for(const studio of studios) {
+    try {
+      await withTenantDatabase(studio.id,async()=>{
+        const config=await whatsAppConfigForSending(studio.id);
+        if(!config)return;
+        const branches=await branchesSelect.all(studio.id);
+        const greetingBranchId=branches.find((branch)=>branch.is_primary)?.id||branches[0]?.id;
+        for(const branch of branches) {
+          if(!branch.active)continue;
+          const state=await loadBranchState(studio.id,branch.id);
+          const settings=state.settings||{};
+          const automation=config.automation;
+          const nowLocal=localDateParts(now,automation.timeZone);
+          if(automation.appointmentsEnabled) {
+            for(const appointment of state.appointments||[]) {
+              if(!['Booked','Confirmed'].includes(appointment.status))continue;
+              const appointmentAt=localDateTimeToUtc(appointment.date,appointment.time,automation.timeZone);
+              if(!appointmentAt||appointmentAt<=now)continue;
+              const dueAt=new Date(appointmentAt.getTime()-automation.appointmentLeadHours*60*60*1000);
+              if(now<dueAt)continue;
+              const customer=customerForMessage(state,appointment);
+              if(!customer?.whatsappConsent)continue;
+              const service=(appointment.services||[appointment.service]).filter(Boolean).join(', ');
+              const id=String(appointment.id||'');
+              if(!id)continue;
+              await sendAutomatedWhatsApp({
+                studioId:studio.id,branchId:branch.id,eventKey:`appointment:${id}:${automation.appointmentLeadHours}h`,
+                eventType:'appointment',recordId:id,customer,
+                parameters:[customer.name||appointment.customer||'there',settings.name||'the studio',service,appointment.date,appointment.time],
+                config
+              });
+            }
+          }
+          if(branch.id===greetingBranchId) {
+            for(const [type,enabled,field,occasion] of [
+              ['birthday',automation.birthdayEnabled,'birthday','birthday'],
+              ['anniversary',automation.anniversaryEnabled,'anniversary','anniversary']
+            ]) {
+              if(!enabled||nowLocal.time<automation.greetingTime)continue;
+              for(const customer of state.customers||[]) {
+                const date=String(customer[field]||'');
+                if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date.slice(5)!==nowLocal.date.slice(5)||!customer.whatsappConsent)continue;
+                const customerId=String(customer.id||customer.name||'');
+                if(!customerId)continue;
+                await sendAutomatedWhatsApp({
+                  studioId:studio.id,branchId:branch.id,eventKey:`${type}:${customerId}:${nowLocal.date}`,
+                  eventType:type,recordId:customerId,customer,
+                  parameters:[customer.name||'there',settings.name||'the studio',occasion],
+                  config
+                });
+              }
+            }
+          }
+          const billDeliveries=await database.prepare(`SELECT event_key,record_id,status FROM whatsapp_deliveries
+            WHERE studio_id=? AND branch_id=? AND event_type='bill' AND status IN ('pending','failed') AND attempts<5`).all(studio.id,branch.id);
+          for(const delivery of billDeliveries) {
+            if(!automation.billEnabled) {
+              await database.prepare("UPDATE whatsapp_deliveries SET status='skipped',last_error='Bill messaging is disabled.',updated_at=CURRENT_TIMESTAMP WHERE studio_id=? AND branch_id=? AND event_key=? AND status IN ('pending','failed')").run(studio.id,branch.id,delivery.event_key);
+              continue;
+            }
+            const bill=(state.bills||[]).find((item)=>String(item.id)===delivery.record_id);
+            if(!bill||bill.cancelled) {
+              await database.prepare("UPDATE whatsapp_deliveries SET status='skipped',last_error='Bill is unavailable or cancelled.',updated_at=CURRENT_TIMESTAMP WHERE studio_id=? AND branch_id=? AND event_key=?").run(studio.id,branch.id,delivery.event_key);
+              continue;
+            }
+            const customer=customerForMessage(state,bill)||{name:bill.customer,phone:bill.mobile};
+            await sendAutomatedWhatsApp({
+              studioId:studio.id,branchId:branch.id,eventKey:delivery.event_key,
+              eventType:'bill',recordId:delivery.record_id,customer,
+              parameters:[customer.name||bill.customer||'there',settings.name||'the studio',String(bill.id),String(bill.service||''),String(bill.date||''),String(bill.total??'')],
+              config
+            });
+          }
+        }
+      });
+    } catch(error) {
+      console.error(`WhatsApp automation scan failed for studio ${studio.id}.`,error);
+    }
+  }
 }
 
 async function serveStatic(pathname, response) {
@@ -671,6 +943,29 @@ async function handle(request, response) {
     if(context.kind==='tenant'&&(user.role==='SuperAdmin'||user.studio_id!==context.tenant.id))return json(response,403,{error:'This session does not belong to the requested parlour.'});
     if (request.method === 'GET' && pathname === '/api/session') {
       return json(response, 200, { user: { email: user.email, role: user.role, staffName:user.staff_name, allowedBranchIds:JSON.parse(user.allowed_branch_ids||'[]'), studioName: user.studio_name, enabledModules:context.kind==='tenant'?await modulesForStudio(user.studio_id):[] } });
+    }
+    if(pathname==='/api/whatsapp/config'&&context.kind==='tenant') {
+      if(user.role!=='Owner')return json(response,403,{error:'Only the owner can manage WhatsApp integration settings.'});
+      if(request.method==='GET') {
+        return await withTenantDatabase(user.studio_id,async()=>{
+          const row=await database.prepare('SELECT phone_number_id,access_token_enc,automation_json FROM whatsapp_config WHERE studio_id=?').get(user.studio_id);
+          return json(response,200,whatsappConfigForApi(row));
+        });
+      }
+      if(request.method==='PUT') {
+        const body=await readBody(request);
+        return await withTenantDatabase(user.studio_id,async()=>{
+          const config=await saveWhatsAppConfig(user.studio_id,body);
+          return json(response,200,config);
+        });
+      }
+      if(request.method==='DELETE') {
+        return await withTenantDatabase(user.studio_id,async()=>{
+          await database.prepare("UPDATE whatsapp_deliveries SET status='skipped',last_error='WhatsApp integration was disconnected.',updated_at=CURRENT_TIMESTAMP WHERE studio_id=? AND status IN ('pending','failed','sending')").run(user.studio_id);
+          await database.prepare('DELETE FROM whatsapp_config WHERE studio_id=?').run(user.studio_id);
+          return json(response,200,{ok:true});
+        });
+      }
     }
     if(context.kind==='admin'){
       if(pathname==='/api/admin/modules'&&request.method==='GET')return json(response,200,{modules:moduleCatalog,localSharedDatabase});
@@ -982,7 +1277,7 @@ async function handle(request, response) {
     if (request.method === 'PUT' && pathname === '/api/state') {
       const branch=await resolveBranch(user,url.searchParams);
       const body = await readBody(request);
-      await saveBranchState(user.studio_id,branch.id,body.state,user);
+      await saveBranchState(user.studio_id,branch.id,body.state,user,{enqueueNewBills:true});
       return json(response, 200, { ok: true, savedAt: new Date().toISOString() });
     }
     if (request.method === 'POST' && pathname === '/api/restore') {
@@ -1006,6 +1301,18 @@ server.listen(port, host, () => {
   console.log(`Beau-Sense Parlour Workspace listening at http://${host}:${port}`);
   console.log(`Database: ${platformDatabaseConfig.database} on ${platformDatabaseConfig.host}`);
 });
+let whatsappAutomationRunning=false;
+const whatsappAutomationTimer=setInterval(()=>{
+  if(whatsappAutomationRunning)return;
+  whatsappAutomationRunning=true;
+  void runWhatsAppAutomation().catch((error)=>console.error('WhatsApp automation scan failed.',error)).finally(()=>{whatsappAutomationRunning=false;});
+},60_000);
+whatsappAutomationTimer.unref();
+setTimeout(()=>{
+  if(whatsappAutomationRunning)return;
+  whatsappAutomationRunning=true;
+  void runWhatsAppAutomation().catch((error)=>console.error('WhatsApp automation scan failed.',error)).finally(()=>{whatsappAutomationRunning=false;});
+},5_000).unref();
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

@@ -55,7 +55,8 @@ function loadCelebrationHelpers(todayStr = '2026-11-28') {
     fmtDate: (value) => String(value ?? ''),
     currentCustomer: (name) => context.state.customers.find((c) => c.name === name),
     whatsappTemplateDefinitions: [
-      { key: 'celebration', template: 'Hello {customer}, wishing you a happy {occasion} from everyone at {studio}!' }
+      { key: 'birthday', template: 'Hello {customer}, wishing you a happy birthday from everyone at {studio}!' },
+      { key: 'anniversary', template: 'Hello {customer}, wishing you a happy anniversary from everyone at {studio}!' }
     ],
     document: {
       querySelector: (selector) => elements[selector] || null
@@ -130,6 +131,21 @@ test('birthdays and anniversaries are automatically added to reminders and due n
   assert.match(msg, /wishing you a happy birthday/i);
   assert.match(msg, /Birthday Treat/);
   assert.match(msg, /20% off services/);
+});
+
+test('birthday and anniversary reminders use separate message templates', () => {
+  const { context } = loadCelebrationHelpers('2026-11-28');
+  context.state.settings.whatsappTemplates = {
+    birthday: 'Birthday note for {customer} at {studio}.',
+    anniversary: 'Anniversary note for {customer} at {studio}.'
+  };
+
+  assert.equal(context.reminderWhatsAppMessage({ type: 'Birthday', customer: 'Riya' }), 'Birthday note for Riya at Beau-Sense Studio.');
+  assert.equal(context.reminderWhatsAppMessage({ type: 'Anniversary', customer: 'Meera' }), 'Anniversary note for Meera at Beau-Sense Studio.');
+
+  context.state.settings.whatsappTemplates = { celebration: 'Old {occasion} message for {customer}.' };
+  assert.equal(context.reminderWhatsAppMessage({ type: 'Birthday', customer: 'Riya' }), 'Old birthday message for Riya.');
+  assert.equal(context.reminderWhatsAppMessage({ type: 'Anniversary', customer: 'Meera' }), 'Old anniversary message for Meera.');
 });
 
 test('celebration notifications start 7 days ahead by default and respect admin notifyDaysAhead setting', () => {

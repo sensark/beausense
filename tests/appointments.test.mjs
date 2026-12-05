@@ -23,3 +23,11 @@ test('appointment conflicts detect overlaps, exclude edits and inactive bookings
   assert.ok(context.appointmentConflicts({...data,duration:'unknown'},appointments).error);
   assert.equal(context.appointmentConflicts(data,[{...appointments[0],duration:'unknown'}]).unknown.length,1);
 });
+
+test('billing resolves a stale appointment reference to its latest saved services',()=>{
+  const stale={id:'APT-1',services:['Haircut'],service:'Haircut'};
+  const updated={id:'APT-1',services:['Hair Spa'],service:'Hair Spa'};
+  assert.equal(context.resolveLatestAppointment(stale,[updated]),updated);
+  assert.equal(context.resolveLatestAppointment(stale,[]),stale);
+  assert.equal(context.resolveLatestAppointment(null,[updated]),null);
+});

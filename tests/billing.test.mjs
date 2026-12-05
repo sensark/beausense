@@ -2,23 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { File } from 'node:buffer';
 
 function loadBillingHelpers() {
   const source = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const start = source.indexOf('function roundCurrencyAmount(');
   const end = source.indexOf('function openBillForm(');
+  const shareStart = source.indexOf('function billShareMessage(');
   const printStart = source.indexOf('function printBill(');
   const printEnd = source.indexOf("document.querySelector('#navigation')", printStart);
   const showStart = source.indexOf('function showBill(');
   const showEnd = source.indexOf('function openPaymentForm(', showStart);
   assert.ok(start !== -1 && end !== -1, 'Expected billing calculation helpers in app.js');
-  assert.ok(printStart !== -1 && printEnd !== -1, 'Expected printBill in app.js');
+  assert.ok(shareStart !== -1 && printStart !== -1 && printEnd !== -1, 'Expected bill sharing and printing in app.js');
   assert.ok(showStart !== -1 && showEnd !== -1, 'Expected showBill in app.js');
 
   let lastWrittenHtml = '';
+  const openedUrls = [];
+  const modalActions = [];
+  const downloadedFiles = [];
+  const downloadLinks = [];
+  const canvasContext = {
+    fillRect: () => {},
+    fillText: () => {},
+    measureText: (text) => ({ width: String(text).length * 12 }),
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    stroke: () => {}
+  };
+  const tinyJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAH/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/AKf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/AKf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/AKf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAY/Al//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2Q==';
+  const createElement = (tag) => {
+    if(tag==='canvas')return {width:0,height:0,getContext:()=>canvasContext,toDataURL:()=>tinyJpeg};
+    if(tag==='a'){
+      const link={href:'',download:'',click(){downloadLinks.push({href:this.href,download:this.download});}};
+      return link;
+    }
+    return {className:'',type:'',textContent:'',addEventListener:()=>{}};
+  };
   const modalRoot = {
     innerHTML: '',
-    querySelector: () => ({ addEventListener: () => {}, prepend: () => {}, append: () => {} }),
+    querySelector: (selector) => selector === '.modal-footer'
+      ? { prepend: (button) => modalActions.unshift(button), append: (button) => modalActions.push(button) }
+      : { addEventListener: () => {}, prepend: () => {}, append: () => {} },
     querySelectorAll: () => []
   };
   const context = {
@@ -34,20 +60,35 @@ function loadBillingHelpers() {
     currency: (amount) => `₹${Number(amount || 0).toLocaleString('en-IN')}`,
     fmtDate: (value) => String(value ?? ''),
     currentCustomer: (name) => ({ name, phone: '9876543210' }),
+    whatsappUrl: (phone, message) => phone ? `https://wa.me/${String(phone).replace(/\D/g, '')}?text=${encodeURIComponent(message)}` : '#',
+    whatsappMessage: (key, values) => `${key}: Hello ${values.customer}, thank you for visiting ${values.studio}! Your bill ${values.billId} for ${values.service} on ${values.date} comes to ${values.total}. I’ve attached the bill PDF for your reference. We hope you enjoyed your visit and look forward to welcoming you again!`,
     matchesSegment: () => true,
     servicesNeedHairLength: (services) => services.some((name) => context.state.services.find((s) => s.name === name)?.priceType !== 'Fixed'),
     statusClass: (status) => String(status).toLowerCase(),
     document: {
       querySelector: (selector) => (selector === '#modalRoot' ? modalRoot : null),
-      createElement: () => ({ className: '', type: '', textContent: '', addEventListener: () => {} })
+      createElement
     },
+    navigator: { canShare: () => false, share: async () => {} },
+    File,
+    TextEncoder,
+    Uint8Array,
+    atob,
+    URL: {
+      createObjectURL: (file) => { downloadedFiles.push(file); return 'blob:bill'; },
+      revokeObjectURL: () => {}
+    },
+    setTimeout: (callback) => callback(),
     window: {
-      open: () => ({
+      open: (url) => {
+        if (String(url).startsWith('https://wa.me/')) openedUrls.push(url);
+        return ({
         document: {
           write: (html) => { lastWrittenHtml = html; },
           close: () => {}
         }
-      })
+        });
+      }
     },
     toast: () => {},
     closeModal: () => {},
@@ -76,10 +117,11 @@ function loadBillingHelpers() {
   const snippet = [
     source.slice(start, end),
     source.slice(showStart, showEnd),
+    source.slice(shareStart, printStart),
     source.slice(printStart, printEnd)
   ].join('\n');
   vm.runInContext(snippet, context);
-  return { context, modalRoot, getLastPrintedHtml: () => lastWrittenHtml };
+  return { context, modalRoot, modalActions, openedUrls, downloadedFiles, downloadLinks, getLastPrintedHtml: () => lastWrittenHtml };
 }
 
 test('calculateBillBreakup floors total to earlier full number and records roundOff adjustment', () => {
@@ -229,4 +271,53 @@ test('bill details and receipts do not subtract a package adjustment twice', () 
   context.showBill('B-PACKAGE');
   assert.match(modalRoot.innerHTML, /Discounts<\/strong><\/div><strong>− ₹50/);
   assert.equal(context.state.bills[0].discount, 150);
+});
+
+test('bill details and receipts show the manual discount as its own breakup row', () => {
+  const { context, modalRoot, getLastPrintedHtml } = loadBillingHelpers();
+  context.state.bills.push({
+    id: 'B-DISCOUNT', date: '2026-11-28', customer: 'Asha', service: 'Haircut',
+    lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    subtotal: 499, packageAdjustment: 0, membershipDiscount: 0, offerDiscount: 0,
+    otherDiscount: 50, discount: 50, tax: 0, total: 449, paid: 0, due: 449,
+    paymentMode: 'Credit', refunds: []
+  });
+
+  context.printBill('B-DISCOUNT');
+  assert.match(getLastPrintedHtml(), /Other discount<\/span><strong>− ₹50/);
+  context.showBill('B-DISCOUNT');
+  assert.match(modalRoot.innerHTML, /Other discount<\/strong><\/div><strong>− ₹50/);
+});
+
+test('bill sharing includes the PDF and thank-you message, with a WhatsApp fallback', async () => {
+  const { context, modalRoot, modalActions, openedUrls, downloadedFiles, downloadLinks } = loadBillingHelpers();
+  const bill = {
+    id: 'B-SHARE', date: '2026-11-28', customer: 'Asha', mobile: '9876543210',
+    service: 'Haircut', lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    subtotal: 499, total: 499, paid: 499, due: 0, paymentMode: 'UPI', refunds: []
+  };
+  context.state.bills.push(bill);
+
+  context.showBill('B-SHARE');
+  assert.ok(modalActions.some((button) => button.textContent === 'Share on WhatsApp'));
+
+  await context.shareBill(bill);
+  assert.match(openedUrls[0], /^https:\/\/wa\.me\/9876543210\?/);
+  const message = decodeURIComponent(openedUrls[0].split('text=')[1]);
+  assert.match(message, /billShare/);
+  assert.match(message, /Haircut/);
+  assert.match(message, /₹499/);
+  assert.match(message, /look forward to welcoming you again/);
+  assert.equal(downloadLinks[0].download,'B-SHARE.pdf');
+  assert.equal(downloadedFiles[0].type,'application/pdf');
+  const pdfText=Buffer.from(await downloadedFiles[0].arrayBuffer()).toString('latin1');
+  assert.match(pdfText,/^%PDF-1\.4/);
+  assert.match(pdfText,/%%EOF\s*$/);
+
+  const nativeShares=[];
+  context.navigator.canShare=({files})=>files[0].type==='application/pdf';
+  context.navigator.share=async(payload)=>nativeShares.push(payload);
+  await context.shareBill(bill);
+  assert.equal(nativeShares[0].files[0].type,'application/pdf');
+  assert.match(nativeShares[0].text,/look forward to welcoming you again/);
 });

@@ -232,6 +232,39 @@ test('server sets up owner, protects studio data, persists records and logs out'
   });
   assert.equal((await tenantRequest('/api/setup',{method:'POST'})).status,410);
   assert.equal((await tenantRequest('/api/state')).status,401);
+  const whatsappPath='/api/whatsapp/config';
+  const whatsappHeaders={Cookie:cookie,'Content-Type':'application/json'};
+  const incompleteWhatsApp=await tenantRequest(whatsappPath,{
+    method:'PUT',headers:whatsappHeaders,
+    body:JSON.stringify({phoneNumberId:'123456789012345',accessToken:'test-cloud-api-token',automation:{appointmentsEnabled:true,appointmentLeadHours:24}})
+  });
+  assert.equal(incompleteWhatsApp.status,400,'automatic sends require an approved template name');
+  const whatsappSave=await tenantRequest(whatsappPath,{
+    method:'PUT',headers:whatsappHeaders,
+    body:JSON.stringify({
+      phoneNumberId:'123456789012345',
+      accessToken:'test-cloud-api-token',
+      automation:{
+        appointmentsEnabled:true,appointmentLeadHours:24,
+        birthdayEnabled:false,anniversaryEnabled:false,billEnabled:false,
+        greetingTime:'09:00',timeZone:'Asia/Kolkata',
+        templates:{appointment:{name:'appointment_reminder',languageCode:'en_US'}}
+      }
+    })
+  });
+  assert.equal(whatsappSave.status,200,await whatsappSave.clone().text());
+  const whatsappResult=await whatsappSave.json();
+  assert.equal(whatsappResult.configured,true);
+  assert.equal(Object.hasOwn(whatsappResult,'accessToken'),false);
+  const whatsappRead=await tenantRequest(whatsappPath,{headers:{Cookie:cookie}});
+  assert.equal(whatsappRead.status,200);
+  assert.equal(Object.hasOwn(await whatsappRead.json(),'accessToken'),false);
+  const whatsappTenantConnection=await mysql.createConnection({...admin,database:tenant.tenantDatabase.tenantDatabaseName});
+  try{
+    const [storedWhatsApp]=await whatsappTenantConnection.query('SELECT access_token_enc FROM whatsapp_config');
+    assert.notEqual(storedWhatsApp[0].access_token_enc,'test-cloud-api-token','Meta access tokens are encrypted at rest');
+    assert.ok(!storedWhatsApp[0].access_token_enc.includes('test-cloud-api-token'));
+  }finally{await whatsappTenantConnection.end();}
 
   const state = { customers: [{ id: 'C-1', name: 'Test Client', phone: '12345' }], settings: { name: 'Test Studio', branch: '', phone: '', manager: '', openingHours: '', gstNumber: '' } };
   const save = await tenantRequest('/api/state', { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ state }) });

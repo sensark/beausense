@@ -7,7 +7,9 @@ function loadExportHelpers() {
   const source = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const start = source.indexOf('const EXPORT_MODULES = [');
   const end = source.indexOf('function csvCell(', start);
-  assert.ok(start !== -1 && end !== -1, 'Expected export helpers in app.js');
+  const rolesStart = source.indexOf('function teamMemberRoles(');
+  const rolesEnd = source.indexOf('function renderEngagement(', rolesStart);
+  assert.ok(start !== -1 && end !== -1 && rolesStart !== -1 && rolesEnd > rolesStart, 'Expected export and team role helpers in app.js');
 
   const context = {
     Math,
@@ -57,7 +59,7 @@ function loadExportHelpers() {
   };
 
   vm.createContext(context);
-  vm.runInContext(source.slice(start, end), context);
+  vm.runInContext(`${source.slice(rolesStart, rolesEnd)}\n${source.slice(start, end)}`, context);
   return context;
 }
 
@@ -89,4 +91,16 @@ test('buildExportCsv filters dated modules by time frame and exports full invent
   context.state.memberships.push({id:'M1',expiry:'2026-11-25'});
   assert.equal(context.buildExportCsv('memberships',{fromDate:'2026-11-20',toDate:'2026-11-28'}).count,0);
   assert.equal(context.buildExportCsv('memberships').count,1);
+});
+
+test('staff exports include every role from the roles array',()=>{
+  const context=loadExportHelpers();
+  context.state.staff=[
+    {name:'Sana',roles:['Hair stylist','Makeup artist']},
+    {name:'Nisha',roles:['Nail artist']}
+  ];
+
+  const staffExport=context.buildExportCsv('staff');
+  assert.equal(staffExport.rows[0][1],'Hair stylist, Makeup artist');
+  assert.equal(staffExport.rows[1][1],'Nail artist');
 });
