@@ -624,6 +624,18 @@ function addDays(value, days) {
 function daysBetween(left, right) {
   return Math.floor((new Date(`${right}T12:00:00`) - new Date(`${left}T12:00:00`)) / 86400000);
 }
+function appointmentDateKey(value) {
+  const match=String(value||'').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/);
+  if(!match)return '';
+  const year=Number(match[1]),month=Number(match[2]),day=Number(match[3]);
+  const date=new Date(year,month-1,day,12);
+  if(date.getFullYear()!==year||date.getMonth()!==month-1||date.getDate()!==day)return '';
+  return `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+}
+function isUpcomingAppointment(appointment,todayDate=dateISO()) {
+  const date=appointmentDateKey(appointment?.date);
+  return Boolean(date&&date>=appointmentDateKey(todayDate)&&!['Cancelled','No Show','Completed'].includes(appointment.status));
+}
 function nextAnnualDate(value) {
   if (!value) return '';
   const [, month, day] = value.split('-').map(Number);
@@ -746,8 +758,10 @@ function getReminderItems() {
   }
   for(const appointment of state.appointments) {
     if(['Cancelled','No Show','Completed'].includes(appointment.status)) continue;
-    const days=daysBetween(todayDate,appointment.date);
-    if(days>=0&&(days<=1||(state.reminders||[]).some((item)=>item.type==='Appointment'&&item.appointmentId===appointment.id))) add({id:`AUTO-Appointment-${appointment.id}`,type:'Appointment',customer:appointment.customer,phone:appointment.phone||currentCustomer(appointment.customer)?.phone,date:appointment.date,detail:`${appointment.service} · ${appointment.time} · ${appointment.staff}`});
+    const appointmentDate=appointmentDateKey(appointment.date);
+    if(!appointmentDate)continue;
+    const days=daysBetween(todayDate,appointmentDate);
+    if(days>=0&&(days<=1||(state.reminders||[]).some((item)=>item.type==='Appointment'&&item.appointmentId===appointment.id))) add({id:`AUTO-Appointment-${appointment.id}`,type:'Appointment',customer:appointment.customer,phone:appointment.phone||currentCustomer(appointment.customer)?.phone,date:appointmentDate,detail:`${appointment.service} · ${appointment.time} · ${appointment.staff}`});
   }
   for(const member of state.memberships) {
     const days=daysBetween(todayDate,member.expiry);
@@ -769,10 +783,11 @@ function getReminderItems() {
   for(const supplier of state.suppliers.filter((item)=>Number(item.balance)>0)) {
     add({id:`AUTO-Supplier-${supplier.name}`,type:'Supplier payment',customer:supplier.name,phone:supplier.phone,date:supplier.dueDate||todayDate,detail:`${currency(supplier.balance)} outstanding`});
   }
-  const manual=(state.reminders||[]).filter((item)=>{
-    if(item.type!=='Appointment')return true;
-    if(!item.date||item.date<todayDate)return false;
-    return !item.appointmentId||!state.appointments.some((appointment)=>appointment.id===item.appointmentId);
+  const manual=(state.reminders||[]).flatMap((item)=>{
+    if(item.type!=='Appointment')return [item];
+    const appointmentDate=appointmentDateKey(item.date);
+    if(!appointmentDate||appointmentDate<todayDate)return [];
+    return !item.appointmentId||!state.appointments.some((appointment)=>appointment.id===item.appointmentId)?[{...item,date:appointmentDate}]:[];
   });
   return [...manual,...generated].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
 }
@@ -872,7 +887,7 @@ function showNotificationDialog(item) {
 }
 function salesToday() { return state.bills.filter((bill) => bill.date === dateISO() && !bill.cancelled).reduce((sum, bill) => sum + Math.max(0,Number(bill.total||0)-Number(bill.refunded||0)), 0); }
 function renderDashboard() {
-  const todays = state.appointments.filter((item) => item.date === dateISO());
+  const todays = state.appointments.filter((item) => appointmentDateKey(item.date) === dateISO());
   const arrived = todays.filter((item) => ['Arrived', 'Service Started'].includes(item.status)).length;
   const beingServed=todays.filter((item)=>item.status==='Service Started').length;
   const sales = salesToday();
@@ -939,7 +954,7 @@ function renderAppointments() {
     end = new Date(date.getFullYear(), date.getMonth() + 1, 1);
   } else end.setDate(date.getDate() + 1);
   const from = dateISO(start), until = dateISO(end);
-  const day = state.appointments.filter((item) => item.date >= from && item.date < until)
+  const day = state.appointments.filter((item) => appointmentDateKey(item.date) >= from && appointmentDateKey(item.date) < until)
     .filter((item) => !appointmentFilters.staff || item.staff === appointmentFilters.staff)
     .filter((item) => !appointmentFilters.service || (item.services || [item.service]).some((name) => name.toLowerCase().includes(appointmentFilters.service.toLowerCase())))
     .filter((item) => !appointmentFilters.status || item.status === appointmentFilters.status);
@@ -3327,7 +3342,7 @@ function showProfile(id) {
   if (!customer) return;
   const visits = state.appointments.filter((item) => item.customerId === id);
   const bills = state.bills.filter((item) => item.customer === customer.name);
-  const next = visits.filter((item) => item.date >= dateISO() && item.status !== 'Cancelled').sort((a,b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))[0];
+  const next = visits.filter((item) => isUpcomingAppointment(item)).sort((a,b) => `${appointmentDateKey(a.date)}${a.time}`.localeCompare(`${appointmentDateKey(b.date)}${b.time}`))[0];
   const totalSpent = Number(customer.spent||0) + bills.reduce((sum,bill) => sum + Number(bill.paid||0),0);
   const pending = bills.reduce((sum,bill) => sum + Number(bill.due || 0),0);
   const memberships = state.memberships.filter((item) => item.customer === customer.name);

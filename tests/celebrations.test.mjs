@@ -185,6 +185,21 @@ test('latest reminder action wins and stored appointment reminders are not dupli
   assert.equal(items.filter((item)=>item.type==='Appointment').length,1);
 });
 
+test('past appointments are excluded from upcoming reminders even when dates are not zero-padded', () => {
+  const { context } = loadCelebrationHelpers('2026-12-06');
+  context.state.appointments.push(
+    { id: 'APT-OLD', customer: 'Asha', date: '2026-12-4', status: 'Booked', service: 'Haircut', time: '10:00', staff: 'Sana' },
+    { id: 'APT-TODAY', customer: 'Bela', date: '2026-12-06', status: 'Booked', service: 'Hair Spa', time: '11:00', staff: 'Nisha' },
+    { id: 'APT-COMPLETE', customer: 'Cora', date: '2026-12-07', status: 'Completed', service: 'Facial', time: '12:00', staff: 'Sana' }
+  );
+  context.state.reminders.push({ id: 'RM-OLD', type: 'Appointment', customer: 'Asha', date: '2026-12-4', status: 'Upcoming' });
+
+  const appointmentReminders = context.getReminderItems().filter((item) => item.type === 'Appointment');
+  assert.equal(appointmentReminders.length, 1);
+  assert.equal(appointmentReminders[0].customer, 'Bela');
+  assert.equal(appointmentReminders[0].date, '2026-12-06');
+});
+
 test('past and completed appointments are excluded from reminders, including stale stored reminders', () => {
   const { context } = loadCelebrationHelpers('2026-11-28');
   context.state.appointments.push(

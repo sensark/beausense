@@ -6,9 +6,20 @@ import vm from 'node:vm';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const start=source.indexOf('function appointmentDurationMinutes(');
 const end=source.indexOf('function openAppointmentForm(',start);
+const dateStart=source.indexOf('function appointmentDateKey(');
+const dateEnd=source.indexOf('function nextAnnualDate(',dateStart);
 assert.ok(start>=0&&end>start);
+assert.ok(dateStart>=0&&dateEnd>dateStart);
 const context=vm.createContext({});
-vm.runInContext(source.slice(start,end),context);
+vm.runInContext(`${source.slice(start,end)}\n${source.slice(dateStart,dateEnd)}`,context);
+
+test('upcoming appointments normalize dates and exclude past or inactive visits',()=>{
+  assert.equal(context.appointmentDateKey('2026-12-4'),'2026-12-04');
+  assert.equal(context.appointmentDateKey('2026-12-04T00:00:00.000Z'),'2026-12-04');
+  assert.equal(context.isUpcomingAppointment({date:'2026-12-4',status:'Booked'},'2026-12-06'),false);
+  assert.equal(context.isUpcomingAppointment({date:'2026-12-7',status:'Booked'},'2026-12-06'),true);
+  assert.equal(context.isUpcomingAppointment({date:'2026-12-07',status:'Completed'},'2026-12-06'),false);
+});
 
 test('appointment conflicts detect overlaps, exclude edits and inactive bookings',()=>{
   const appointments=[
