@@ -12,7 +12,7 @@ function loadBillingHelpers() {
   const printStart = source.indexOf('function printBill(');
   const printEnd = source.indexOf("document.querySelector('#navigation')", printStart);
   const showStart = source.indexOf('function showBill(');
-  const showEnd = source.indexOf('function openPaymentForm(', showStart);
+  const showEnd = source.indexOf('function openExpenseForm(', showStart);
   assert.ok(start !== -1 && end !== -1, 'Expected billing calculation helpers in app.js');
   assert.ok(shareStart !== -1 && printStart !== -1 && printEnd !== -1, 'Expected bill sharing and printing in app.js');
   assert.ok(showStart !== -1 && showEnd !== -1, 'Expected showBill in app.js');
@@ -20,6 +20,7 @@ function loadBillingHelpers() {
   let lastWrittenHtml = '';
   const openedUrls = [];
   const modalActions = [];
+  const forms = [];
   const downloadedFiles = [];
   const downloadLinks = [];
   const canvasContext = {
@@ -56,6 +57,7 @@ function loadBillingHelpers() {
     Set,
     Map,
     Date,
+    dateISO: () => '2026-11-28',
     esc: (value) => String(value ?? ''),
     currency: (amount) => `₹${Number(amount || 0).toLocaleString('en-IN')}`,
     fmtDate: (value) => String(value ?? ''),
@@ -92,6 +94,13 @@ function loadBillingHelpers() {
     },
     toast: () => {},
     closeModal: () => {},
+    render: () => {},
+    persist: () => true,
+    logActivity: () => {},
+    showFormError: () => {},
+    field: (label, name) => `<input name="${name}" aria-label="${label}">`,
+    modalForm: (...args) => forms.push(args),
+    activeUser: { email: 'owner@example.test' },
     openPaymentForm: () => {},
     openRefundForm: () => {},
     shareBill: () => {},
@@ -121,7 +130,7 @@ function loadBillingHelpers() {
     source.slice(printStart, printEnd)
   ].join('\n');
   vm.runInContext(snippet, context);
-  return { context, modalRoot, modalActions, openedUrls, downloadedFiles, downloadLinks, getLastPrintedHtml: () => lastWrittenHtml };
+  return { context, modalRoot, modalActions, forms, openedUrls, downloadedFiles, downloadLinks, getLastPrintedHtml: () => lastWrittenHtml };
 }
 
 test('calculateBillBreakup floors total to earlier full number and records roundOff adjustment', () => {
@@ -221,6 +230,49 @@ test('calculateBillBreakup avoids floating-point false floor on exact integer to
   assert.equal(calc.roundOff, 0);
 });
 
+test('product-only bills include the retail price and apply discounts to the product subtotal', () => {
+  const { context, modalRoot, getLastPrintedHtml } = loadBillingHelpers();
+  const calc = context.calculateBillBreakup(
+    {
+      customer: 'Asha',
+      product: 'Serum (5 in stock)',
+      quantity: '2',
+      membership: 'No membership or package',
+      redeemPackage: 'No',
+      membershipDiscount: '0',
+      offer: 'No offer',
+      discount: '50',
+      discountType: 'Flat (₹)',
+      taxPercent: '0',
+      paymentMode: 'Cash',
+      paid: '650',
+      date: '2026-11-28'
+    },
+    [],
+    []
+  );
+
+  assert.equal(calc.error, '');
+  assert.equal(calc.lineItems[0].unitPrice, 350);
+  assert.equal(calc.subtotal, 700);
+  assert.equal(calc.otherDiscount, 50);
+  assert.equal(calc.total, 650);
+
+  context.state.bills.push({
+    id: 'B-PRODUCT', date: '2026-11-28', customer: 'Asha', service: 'Serum',
+    lineItems: calc.lineItems, subtotal: calc.subtotal, discount: calc.discount,
+    otherDiscount: calc.otherDiscount, tax: 0, total: calc.total, paid: 650, due: 0,
+    paymentMode: 'Cash', refunds: []
+  });
+  context.showBill('B-PRODUCT');
+  assert.match(modalRoot.innerHTML, /Serum · 2/);
+  assert.match(modalRoot.innerHTML, /₹350 each/);
+  assert.match(modalRoot.innerHTML, /Total discounts<\/strong><\/div><strong>− ₹50/);
+  context.printBill('B-PRODUCT');
+  assert.match(getLastPrintedHtml(), /Serum × 2/);
+  assert.match(getLastPrintedHtml(), /Total discounts<\/span><strong>− ₹50/);
+});
+
 test('printBill and showBill include round-off adjustment when present', () => {
   const { context, modalRoot, getLastPrintedHtml } = loadBillingHelpers();
   context.state.bills.push({
@@ -287,6 +339,77 @@ test('bill details and receipts show the manual discount as its own breakup row'
   assert.match(getLastPrintedHtml(), /Other discount<\/span><strong>− ₹50/);
   context.showBill('B-DISCOUNT');
   assert.match(modalRoot.innerHTML, /Other discount<\/strong><\/div><strong>− ₹50/);
+  assert.match(modalRoot.innerHTML, /Total discounts<\/strong><\/div><strong>− ₹50/);
+});
+
+test('legacy bills still show discount remainder when otherDiscount is zero', () => {
+  const { context, modalRoot, getLastPrintedHtml } = loadBillingHelpers();
+  context.state.bills.push({
+    id: 'B-LEGACY-DISCOUNT', date: '2026-11-28', customer: 'Asha', service: 'Haircut',
+    lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    subtotal: 499, discount: 50, otherDiscount: 0, tax: 0, total: 449, paid: 0, due: 449,
+    paymentMode: 'Credit', refunds: []
+  });
+
+  context.showBill('B-LEGACY-DISCOUNT');
+  assert.match(modalRoot.innerHTML, /<strong>Discounts<\/strong><\/div><strong>− ₹50/);
+  assert.match(modalRoot.innerHTML, /Total discounts<\/strong><\/div><strong>− ₹50/);
+  context.printBill('B-LEGACY-DISCOUNT');
+  assert.match(getLastPrintedHtml(), /<span>Total discounts<\/span><strong>− ₹50/);
+});
+
+test('bill details expose edit and cancel actions but no refund action for a due bill', () => {
+  const { context, modalRoot, forms } = loadBillingHelpers();
+  context.state.bills.push({
+    id: 'B-DUE', date: '2026-11-28', customer: 'Asha', service: 'Haircut',
+    subtotal: 499, total: 499, paid: 100, due: 399, paymentMode: 'Cash', refunds: []
+  });
+
+  context.showBill('B-DUE');
+  assert.match(modalRoot.innerHTML, /data-bill-modal-edit="B-DUE"/);
+  assert.match(modalRoot.innerHTML, /data-bill-modal-cancel="B-DUE"/);
+  assert.doesNotMatch(modalRoot.innerHTML, /data-bill-modal-refund="B-DUE"/);
+  context.openRefundForm(context.state.bills[0]);
+  assert.equal(forms.length, 0);
+});
+
+test('bill editing updates client details and notes without changing payment history', () => {
+  const { context, forms } = loadBillingHelpers();
+  const payment = { id: 'PAY-1', amount: 200, date: '2026-11-28', mode: 'UPI' };
+  const bill = {
+    id: 'B-EDIT', date: '2026-11-28', dueDate: '', customer: 'Asha', mobile: '9876543210',
+    staff: 'Sana', notes: '', total: 499, paid: 200, due: 299, paymentHistory: [payment]
+  };
+
+  context.openBillEditForm(bill);
+  const onSubmit = forms[0][4];
+  onSubmit({
+    customer: 'Bela', mobile: '9999999999', date: '2026-11-29',
+    dueDate: '2026-12-10', staff: 'Nisha', notes: 'Updated service note'
+  });
+
+  assert.equal(bill.customer, 'Bela');
+  assert.equal(bill.mobile, '9999999999');
+  assert.equal(bill.date, '2026-11-29');
+  assert.equal(bill.dueDate, '2026-12-10');
+  assert.equal(bill.staff, 'Nisha');
+  assert.equal(bill.notes, 'Updated service note');
+  assert.equal(bill.paymentHistory[0], payment);
+  assert.equal(bill.due, 299);
+});
+
+test('cancelling a bill records an audit adjustment and clears its due balance', () => {
+  const { context, forms } = loadBillingHelpers();
+  const bill = { id: 'B-CANCEL', due: 150, paid: 0, refunds: [], cancelled: false };
+
+  context.openCancelBillForm(bill);
+  const onSubmit = forms[0][4];
+  onSubmit({ reason: 'Entered in error', approvedBy: 'Owner', date: '2026-11-28' });
+
+  assert.equal(bill.cancelled, true);
+  assert.equal(bill.due, 0);
+  assert.equal(bill.refunds[0].type, 'Cancel bill');
+  assert.equal(bill.refunds[0].reason, 'Entered in error');
 });
 
 test('bill sharing includes the PDF and thank-you message, with a WhatsApp fallback', async () => {

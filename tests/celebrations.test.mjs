@@ -184,3 +184,21 @@ test('latest reminder action wins and stored appointment reminders are not dupli
   assert.equal(items.filter((item)=>item.id===id).length,0);
   assert.equal(items.filter((item)=>item.type==='Appointment').length,1);
 });
+
+test('past and completed appointments are excluded from reminders, including stale stored reminders', () => {
+  const { context } = loadCelebrationHelpers('2026-11-28');
+  context.state.appointments.push(
+    { id:'PAST', date:'2026-11-27', status:'Booked', customer:'Past client', service:'Cut' },
+    { id:'FUTURE', date:'2026-12-01', status:'Booked', customer:'Future client', service:'Color' },
+    { id:'DONE', date:'2026-11-28', status:'Completed', customer:'Finished client', service:'Spa' }
+  );
+  context.state.reminders.push(
+    { id:'RM-PAST', appointmentId:'PAST', type:'Appointment', customer:'Past client', date:'2026-11-27' },
+    { id:'RM-FUTURE', appointmentId:'FUTURE', type:'Appointment', customer:'Future client', date:'2026-12-01' },
+    { id:'RM-ORPHAN', type:'Appointment', customer:'Orphaned client', date:'2026-11-27' }
+  );
+
+  const appointmentReminders=context.getReminderItems().filter((item)=>item.type==='Appointment');
+  assert.deepEqual(Array.from(appointmentReminders,(item)=>item.customer),['Future client']);
+  assert.ok(appointmentReminders.every((item)=>item.date>='2026-11-28'));
+});

@@ -737,6 +737,7 @@ function getReminderItems() {
     }
   }
   for(const bill of state.bills) {
+    if(bill.cancelled) continue;
     const service=state.services.find((item)=>bill.service?.toLowerCase().includes(item.name.toLowerCase()));
     const customer=currentCustomer(bill.customer);
     if(!service?.reminder||!customer) continue;
@@ -744,7 +745,7 @@ function getReminderItems() {
     if(daysBetween(todayDate,due)<=14) add({id:`AUTO-Service-${bill.id}`,type:'Service due',customer:customer.name,phone:customer.whatsapp||customer.phone,date:due,detail:`${service.name} · Last visit ${fmtDate(bill.date)}`});
   }
   for(const appointment of state.appointments) {
-    if(appointment.status==='Cancelled'||appointment.status==='No Show') continue;
+    if(['Cancelled','No Show','Completed'].includes(appointment.status)) continue;
     const days=daysBetween(todayDate,appointment.date);
     if(days>=0&&(days<=1||(state.reminders||[]).some((item)=>item.type==='Appointment'&&item.appointmentId===appointment.id))) add({id:`AUTO-Appointment-${appointment.id}`,type:'Appointment',customer:appointment.customer,phone:appointment.phone||currentCustomer(appointment.customer)?.phone,date:appointment.date,detail:`${appointment.service} · ${appointment.time} · ${appointment.staff}`});
   }
@@ -762,13 +763,17 @@ function getReminderItems() {
       if(days<=30)add({id:`AUTO-Expiry-${product.id}-${batch.id||batch.batch}`,type:'Product expiry',customer:product.name,phone:'',date:batch.expiry,detail:`${batch.batch||'Batch'} · ${Number(batch.remaining??batch.quantity)} units · ${days<0?`${Math.abs(days)} days expired`:`${days} days until expiry`}`});
     }
   }
-  for(const bill of state.bills.filter((item)=>item.due>0)) {
+  for(const bill of state.bills.filter((item)=>!item.cancelled&&Number(item.due)>0)) {
     add({id:`AUTO-Outstanding-${bill.id}`,type:'Customer outstanding',customer:bill.customer,phone:currentCustomer(bill.customer)?.phone,date:bill.dueDate||todayDate,billId:bill.id,amount:Number(bill.due||0),detail:`Bill ${bill.id} · ${currency(bill.due)} outstanding`});
   }
   for(const supplier of state.suppliers.filter((item)=>Number(item.balance)>0)) {
     add({id:`AUTO-Supplier-${supplier.name}`,type:'Supplier payment',customer:supplier.name,phone:supplier.phone,date:supplier.dueDate||todayDate,detail:`${currency(supplier.balance)} outstanding`});
   }
-  const manual=(state.reminders||[]).filter((item)=>item.type!=='Appointment'||!item.appointmentId||!state.appointments.some((appointment)=>appointment.id===item.appointmentId));
+  const manual=(state.reminders||[]).filter((item)=>{
+    if(item.type!=='Appointment')return true;
+    if(!item.date||item.date<todayDate)return false;
+    return !item.appointmentId||!state.appointments.some((appointment)=>appointment.id===item.appointmentId);
+  });
   return [...manual,...generated].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
 }
 function celebrationNotifyDaysAhead() {
@@ -818,7 +823,7 @@ function openTableRowDialog(row) {
   const headers=[...row.closest('table').querySelectorAll('thead tr:last-child th')];
   const rowActions=[];
   const fields=[...row.cells].map((cell,index)=>{
-    const actions=[...cell.querySelectorAll('button')].map((button)=>{
+    const actions=[...cell.querySelectorAll('button')].filter((button)=>!button.classList.contains('panel-link')&&!button.closest('.searchable-select-wrapper')).map((button)=>{
       const actionIndex=rowActions.push(button)-1;
       return {
         index:actionIndex,
@@ -826,16 +831,18 @@ function openTableRowDialog(row) {
         label:button.textContent.trim()||button.getAttribute('aria-label')||button.title||'Action'
       };
     });
+    const select=cell.querySelector('select');
     return {
-      label:headers[index]?.innerText.trim()||'',
-      value:cell.innerText.trim(),
+      label:headers[index]?.innerText.trim()||(actions.length?'Actions':''),
+      value:select?.selectedOptions[0]?.textContent.trim()||cell.innerText.trim(),
       actions
     };
   }).filter((field)=>field.label&&(field.value||field.actions.length));
   if(!fields.length)return;
   const title=fields[0].value;
+  const hasRecordActions=fields.some((field)=>field.actions.length);
   const root=document.querySelector('#modalRoot');
-  root.innerHTML=`<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="tableRowDialogTitle"><div class="modal-header"><div><h2 id="tableRowDialogTitle">${esc(title)}</h2><p>Record information</p></div><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body"><div class="form-grid">${fields.map((field)=>`<div class="form-field profile-detail"><label>${esc(field.label)}</label>${field.actions.length?`<div class="table-actions">${field.actions.map((action)=>`<button type="button" class="${esc(action.className)}" data-row-action="${action.index}">${esc(action.label)}</button>`).join('')}</div>`:`<span>${esc(field.value)}</span>`}</div>`).join('')}</div></div><div class="modal-footer"><button type="button" class="button" data-close-table-row>Close</button></div></section></div>`;
+  root.innerHTML=`<div class="modal-backdrop"><section class="modal ${hasRecordActions?'wide record-detail-modal':''}" role="dialog" aria-modal="true" aria-labelledby="tableRowDialogTitle"><div class="modal-header"><div><h2 id="tableRowDialogTitle">${esc(title)}</h2><p>Record information</p></div><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body"><div class="form-grid">${fields.map((field)=>`<div class="form-field profile-detail ${field.actions.length?'full record-detail-action-field':''}"><label>${esc(field.label)}</label>${field.actions.length?`<div class="record-detail-actions">${field.actions.map((action)=>`<button type="button" class="button small" data-row-action="${action.index}">${esc(action.label)}</button>`).join('')}</div>`:`<span>${esc(field.value)}</span>`}</div>`).join('')}</div></div><div class="modal-footer"><button type="button" class="button" data-close-table-row>Close</button></div></section></div>`;
   root.querySelector('.modal-close').addEventListener('click',closeModal);
   root.querySelector('[data-close-table-row]').addEventListener('click',closeModal);
   root.querySelectorAll('[data-row-action]').forEach((button)=>button.addEventListener('click',()=>{
@@ -953,7 +960,7 @@ function renderBilling() {
     const quickMatch=billFilters.quick==='today'?!bill.cancelled&&bill.date===dateISO():billFilters.quick==='pending'?!bill.cancelled&&Number(bill.due)>0:true;
     return quickMatch&&(!billFilters.search||terms.includes(billFilters.search.toLowerCase()))&&(!billFilters.date||bill.date===billFilters.date)&&(!billFilters.mode||bill.paymentMode===billFilters.mode);
   });
-  const rows = bills.map((bill) => `<tr><td><button class="panel-link" data-view-bill="${esc(bill.id)}"><strong>${esc(bill.id)}</strong></button></td><td>${fmtDate(bill.date, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td>${esc(bill.customer)}<small class="muted-cell"> · ${esc(currentCustomer(bill.customer)?.phone||'')}</small></td><td>${esc(bill.service)}</td><td>${currency(bill.total)}</td><td>${esc(bill.paymentMode)}${bill.paymentSplits?`<small class="muted-cell"> · ${bill.paymentSplits.map((p)=>`${p.mode} ${currency(p.amount)}`).join(', ')}</small>`:''}</td><td><span class="status ${bill.cancelled?'cancelled':statusClass(bill.due ? 'Pending' : 'Paid')}">${bill.cancelled?'Cancelled':bill.due?`${currency(bill.due)} due`:'Paid'}</span></td><td><div class="table-actions bill-actions"><button class="icon-action bill-action bill-action-print" data-print-bill="${esc(bill.id)}" title="Print bill" aria-label="Print bill">${actionIcon('print')}</button>${!bill.cancelled?`<button class="icon-action bill-action bill-action-share" data-share-bill="${esc(bill.id)}" title="Share bill on WhatsApp" aria-label="Share bill with client on WhatsApp">${actionIcon('message')}</button>`:''}${!bill.cancelled&&bill.due>0?`<button class="icon-action bill-action bill-action-payment" data-collect-payment="${esc(bill.id)}" title="Record payment" aria-label="Record payment for bill">${actionIcon('payment')}</button>`:''}${!bill.cancelled?`<button class="icon-action bill-action bill-action-refund" data-refund-bill="${esc(bill.id)}" title="Refund or cancel" aria-label="Refund or cancel bill">${actionIcon('refund')}</button>`:''}</div></td></tr>`).join('');
+  const rows = bills.map((bill) => `<tr><td><button class="panel-link" data-view-bill="${esc(bill.id)}"><strong>${esc(bill.id)}</strong></button></td><td>${fmtDate(bill.date, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td>${esc(bill.customer)}<small class="muted-cell"> · ${esc(currentCustomer(bill.customer)?.phone||'')}</small></td><td>${esc(bill.service)}</td><td>${currency(bill.total)}</td><td>${esc(bill.paymentMode)}${bill.paymentSplits?`<small class="muted-cell"> · ${bill.paymentSplits.map((p)=>`${p.mode} ${currency(p.amount)}`).join(', ')}</small>`:''}</td><td><span class="status ${bill.cancelled?'cancelled':statusClass(bill.due ? 'Pending' : 'Paid')}">${bill.cancelled?'Cancelled':bill.due?`${currency(bill.due)} due`:'Paid'}</span></td><td><div class="table-actions bill-actions"><button class="icon-action bill-action bill-action-print" data-print-bill="${esc(bill.id)}" title="Print bill" aria-label="Print bill">${actionIcon('print')}</button>${!bill.cancelled?`<button class="icon-action bill-action bill-action-share" data-share-bill="${esc(bill.id)}" title="Share bill on WhatsApp" aria-label="Share bill with client on WhatsApp">${actionIcon('message')}</button>`:''}${!bill.cancelled&&bill.due>0?`<button class="icon-action bill-action bill-action-payment" data-collect-payment="${esc(bill.id)}" title="Record payment" aria-label="Record payment for bill">${actionIcon('payment')}</button>`:''}${!bill.cancelled&&Number(bill.due||0)<=0&&Number(bill.paid||0)>Number(bill.refunded||0)?`<button class="icon-action bill-action bill-action-refund" data-refund-bill="${esc(bill.id)}" title="Refund" aria-label="Refund bill">${actionIcon('refund')}</button>`:''}</div></td></tr>`).join('');
   const expenseRows=state.expenses.slice().reverse().map((item)=>`<tr><td>${fmtDate(item.date,{month:'short',day:'numeric',year:'numeric'})}</td><td><strong>${esc(item.label)}</strong><small class="muted-cell"> · ${esc(item.remarks||'')}</small></td><td>${esc(item.category)}</td><td>${esc(item.mode)}</td><td>${currency(item.amount)}</td></tr>`).join('');
   const outstanding=state.bills.filter((bill)=>!bill.cancelled).reduce((sum,bill)=>sum+Number(bill.due||0),0);
   const billRegisterTitle={today:'Today’s collection',pending:'Pending payments',all:'All bills'}[billFilters.quick]||'Bill register';
@@ -2341,7 +2348,9 @@ function roundCurrencyAmount(value) {
   return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 }
 function calculateBillBreakup(data, services, memberships) {
-  if (!services.length) return { error: 'Choose at least one service.', lineItems: [], subtotal: 0, packageAdjustment: 0, membershipRate: 0, membershipAmount: 0, offer: null, offerAmount: 0, otherDiscount: 0, discount: 0, taxable: 0, taxPercent: Number(data.taxPercent || 0), tax: 0, rawTotal: 0, total: 0, roundOff: 0, paid: 0, due: 0, splitValues: [], product: null, quantity: 1, packageRedeemed: false, member: null, includedService: '' };
+  const product = state.products.find((item) => (data.product || '').startsWith(item.name));
+  const quantity = Number(data.quantity || 1);
+  if (!services.length && !product) return { error: 'Choose at least one service or retail product.', lineItems: [], subtotal: 0, packageAdjustment: 0, membershipRate: 0, membershipAmount: 0, offer: null, offerAmount: 0, otherDiscount: 0, discount: 0, taxable: 0, taxPercent: Number(data.taxPercent || 0), tax: 0, rawTotal: 0, total: 0, roundOff: 0, paid: 0, due: 0, splitValues: [], product: null, quantity: 1, packageRedeemed: false, member: null, includedService: '' };
   if (servicesNeedHairLength(services) && !data.hair) return { error: 'Choose a hair length for services priced by hair length.', lineItems: [], subtotal: 0, packageAdjustment: 0, membershipRate: 0, membershipAmount: 0, offer: null, offerAmount: 0, otherDiscount: 0, discount: 0, taxable: 0, taxPercent: Number(data.taxPercent || 0), tax: 0, rawTotal: 0, total: 0, roundOff: 0, paid: 0, due: 0, splitValues: [], product: null, quantity: 1, packageRedeemed: false, member: null, includedService: '' };
   const hairKey = data.hair === 'Extra Long' ? 'extraLong' : String(data.hair || 'Medium').toLowerCase();
   const lineItems = services.map((name) => {
@@ -2353,14 +2362,16 @@ function calculateBillBreakup(data, services, memberships) {
   if (lineItems.some((item) => !item || !Number.isFinite(item.unitPrice) || item.unitPrice <= 0)) {
     return { error: 'One of the selected services has no valid price. Update its rate card before billing.', lineItems: [], subtotal: 0, packageAdjustment: 0, membershipRate: 0, membershipAmount: 0, offer: null, offerAmount: 0, otherDiscount: 0, discount: 0, taxable: 0, taxPercent: Number(data.taxPercent || 0), tax: 0, rawTotal: 0, total: 0, roundOff: 0, paid: 0, due: 0, splitValues: [], product: null, quantity: 1, packageRedeemed: false, member: null, includedService: '' };
   }
-  const product = state.products.find((item) => (data.product || '').startsWith(item.name));
-  const quantity = Number(data.quantity || 1);
   let error = '';
   if (product && (!Number.isInteger(quantity) || quantity < 1 || quantity > product.stock)) {
     error = `Enter a whole quantity between 1 and ${product.stock} for ${product.name}.`;
   }
-  if (product && Number.isInteger(quantity) && quantity >= 1) {
-    lineItems.push({ type: 'Retail product', name: product.name, quantity, unitPrice: Number(product.price), taxPercent: 0 });
+  const productPrice=Number(product?.price);
+  if (!error && product && (!Number.isFinite(productPrice)||productPrice<=0)) {
+    error = `Set a valid retail price for ${product.name} before adding it to a bill.`;
+  }
+  if (product && Number.isInteger(quantity) && quantity >= 1 && Number.isFinite(productPrice) && productPrice>0) {
+    lineItems.push({ type: 'Retail product', name: product.name, quantity, unitPrice: productPrice, taxPercent: 0 });
   }
   const subtotal = roundCurrencyAmount(lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0));
   const member = memberships.find((item) => (data.membership || '').startsWith(`${item.name} · ${item.customer}`));
@@ -2435,16 +2446,9 @@ function billDiscountBreakdown(bill) {
   const breakdown = [];
   if (membershipDiscount > 0) breakdown.push({ label: 'Membership discount', amount: membershipDiscount });
   if (offerDiscount > 0) breakdown.push({ label: bill.offerName ? `Offer · ${bill.offerName}` : 'Offer discount', amount: offerDiscount });
-  if (bill.otherDiscount != null) {
-    const otherDiscount = Number(bill.otherDiscount || 0);
-    if (otherDiscount > 0) breakdown.push({ label: 'Other discount', amount: otherDiscount });
-  } else {
-    const unclassifiedDiscount = Math.max(0, Number(bill.discount || 0) - packageAdjustment - membershipDiscount - offerDiscount);
-    if (unclassifiedDiscount > 0) breakdown.push({ label: 'Discounts', amount: unclassifiedDiscount });
-  }
-  if (!breakdown.length && Number(bill.discount || 0) > packageAdjustment) {
-    breakdown.push({ label: 'Discounts', amount: Number(bill.discount || 0) - packageAdjustment });
-  }
+  const recordedDiscount=Number(bill.discount??(packageAdjustment+membershipDiscount+offerDiscount+Number(bill.otherDiscount||0)));
+  const unclassifiedDiscount=Math.max(0,recordedDiscount-packageAdjustment-membershipDiscount-offerDiscount);
+  if(unclassifiedDiscount>0)breakdown.push({label:Number(bill.otherDiscount||0)>0?'Other discount':'Discounts',amount:unclassifiedDiscount});
   return breakdown;
 }
 function openBillForm(appointment = null) {
@@ -2481,7 +2485,7 @@ function openBillForm(appointment = null) {
     if(shouldPrint&&printWindow)printBill(id,'a4',printWindow);
     else if(shouldPrint)toast('Bill saved. Allow pop-ups to print it, or use the print action in the bill register.');
   };
-  const content=`<div class="form-grid">${field('Client','customer',null,customerNames,appointment?.customer||'',true)}${serviceChoices(availableServices,preselectedServices,'cards')}<div class="form-field full"><span class="form-hint">Current rate-card prices are used for this bill.</span></div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,state.staff.map((s) => s.name),appointment?.staff||state.staff[0]?.name)}${field('Retail product','product',null,productChoices,'No product')}${field('Product quantity','quantity','number',null,'1')}${field('Membership / package','membership',null,['No membership or package',...memberships.map((item)=>`${item.name} · ${item.customer}`)],'No membership or package')}${field('Redeem one package session?','redeemPackage',null,['No','Yes'],'No')}${field('Membership discount (%)','membershipDiscount','number',null,'0')}${field('Offer','offer',null,['No offer',...state.offers.filter((offer)=>offer.status==='Active').map((offer)=>offer.name)],'No offer')}${field('Other discount','discount','number',null,'0')}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],'Flat (₹)')}${field('GST / tax (%)','taxPercent','number',null,'0')}${field('Payment mode','paymentMode',null,['Cash','UPI','Debit Card','Bank Transfer','Credit','Multiple'],'UPI')}${field('Amount received (₹)','paid','number',null,'0')}${field('Cash split (₹)','cashSplit','number',null,'0')}${field('UPI split (₹)','upiSplit','number',null,'0')}${field('Card split (₹)','cardSplit','number',null,'0')}${field('Bank transfer split (₹)','bankSplit','number',null,'0')}${field('Due date','dueDate','date',null,shiftDate(14))}${field('Bill date','date','date',null,dateISO(),true)}<div class="form-field full"><span class="form-hint">Unpaid balances are recorded as customer credit. Multiple mode adds cash, UPI, card and bank transfer splits.</span></div></div><section class="bill-breakup" id="billBreakup" aria-live="polite"></section>`;
+  const content=`<div class="form-grid">${field('Client','customer',null,customerNames,appointment?.customer||'',true)}${serviceChoices(availableServices,preselectedServices,'cards')}<div class="form-field full"><span class="form-hint">Service rates and retail product prices are used for this bill. Add a service or a retail product.</span></div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,state.staff.map((s) => s.name),appointment?.staff||state.staff[0]?.name)}${field('Retail product','product',null,productChoices,'No product')}${field('Product quantity','quantity','number',null,'1')}${field('Membership / package','membership',null,['No membership or package',...memberships.map((item)=>`${item.name} · ${item.customer}`)],'No membership or package')}${field('Redeem one package session?','redeemPackage',null,['No','Yes'],'No')}${field('Membership discount (%)','membershipDiscount','number',null,'0')}${field('Offer','offer',null,['No offer',...state.offers.filter((offer)=>offer.status==='Active').map((offer)=>offer.name)],'No offer')}${field('Other discount','discount','number',null,'0')}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],'Flat (₹)')}${field('GST / tax (%)','taxPercent','number',null,'0')}${field('Payment mode','paymentMode',null,['Cash','UPI','Debit Card','Bank Transfer','Credit','Multiple'],'UPI')}${field('Amount received (₹)','paid','number',null,'0')}${field('Cash split (₹)','cashSplit','number',null,'0')}${field('UPI split (₹)','upiSplit','number',null,'0')}${field('Card split (₹)','cardSplit','number',null,'0')}${field('Bank transfer split (₹)','bankSplit','number',null,'0')}${field('Due date','dueDate','date',null,shiftDate(14))}${field('Bill date','date','date',null,dateISO(),true)}<div class="form-field full"><span class="form-hint">Unpaid balances are recorded as customer credit. Multiple mode adds cash, UPI, card and bank transfer splits.</span></div></div><section class="bill-breakup" id="billBreakup" aria-live="polite"></section>`;
   modalForm('Create a bill', 'Services, retail products, discounts, tax and split payments.', content, 'Save bill', async(data,form) => {
     if(savingBill)return;
     if(pendingBill){printAfterSave=false;await savePendingBill(form,false);return;}
@@ -2491,7 +2495,7 @@ function openBillForm(appointment = null) {
     const { lineItems, subtotal, packageAdjustment, membershipAmount, offer, offerAmount, otherDiscount, discount, taxPercent, tax, total, roundOff, paid, due, splitValues, product, quantity, packageRedeemed, member, includedService } = calc;
     const batchAllocations=product?consumeProductBatches(product,quantity):[];
     if(product&&!batchAllocations)return showFormError('Product batch balances do not match current stock. Reconcile inventory batches before billing this product.');
-    const bill={id:`MSB-${String(1001+state.bills.length).padStart(4,'0')}`,date:data.date,dueDate:data.dueDate,customer:data.customer,mobile:currentCustomer(data.customer)?.phone||'',service:services.join(' · '),services,lineItems,products:product?[{id:product.id,name:product.name,quantity,unitPrice:product.price}]:[],staff:data.staff,subtotal,packageAdjustment,membershipDiscount:membershipAmount,offerId:offer?.id||'',offerName:offer?.name||'',offerDiscount:offerAmount,otherDiscount,discount,discountType:data.discountType,taxPercent,tax,roundOff,total,paid,due,paymentMode:data.paymentMode,paymentSplits:splitValues.map(([mode,amount])=>({mode,amount})),paymentHistory:splitValues.map(([mode,amount])=>({mode,amount,date:data.date,amount})),refunds:[],cancelled:false};
+    const bill={id:`MSB-${String(1001+state.bills.length).padStart(4,'0')}`,date:data.date,dueDate:data.dueDate,customer:data.customer,mobile:currentCustomer(data.customer)?.phone||'',service:services.join(' · ')||lineItems.map((item)=>item.name).join(' · '),services,lineItems,products:product?[{id:product.id,name:product.name,quantity,unitPrice:product.price}]:[],staff:data.staff,subtotal,packageAdjustment,membershipDiscount:membershipAmount,offerId:offer?.id||'',offerName:offer?.name||'',offerDiscount:offerAmount,otherDiscount,discount,discountType:data.discountType,taxPercent,tax,roundOff,total,paid,due,paymentMode:data.paymentMode,paymentSplits:splitValues.map(([mode,amount])=>({mode,amount})),paymentHistory:splitValues.map(([mode,amount])=>({mode,amount,date:data.date,amount})),refunds:[],cancelled:false};
     state.bills.push(bill);
     const customer = currentCustomer(data.customer);
     if(customer) { customer.spent=Number(customer.spent||0)+total; customer.visits=Number(customer.visits||0)+1; customer.lastVisit = data.date; }
@@ -2548,17 +2552,13 @@ function openBillForm(appointment = null) {
     const data=Object.fromEntries(new FormData(billForm).entries());
     const services=selectedServices(billForm);
     const calc=calculateBillBreakup(data,services,memberships);
-    if(!services.length){
-      breakupEl.innerHTML=`<div class="bill-breakup-header"><strong>Bill breakup</strong><span>Confirm amounts before saving & printing</span></div><p class="bill-breakup-empty">Select at least one service to preview the breakup and total.</p>`;
-      return;
-    }
     const itemsHtml=calc.lineItems.map((item)=>`<div class="bill-breakup-row"><span>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''} <small>(${esc(item.type)})</small></span><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('');
     const discountRows=[];
     if(calc.packageAdjustment>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Package adjustment</span><strong>− ${currency(calc.packageAdjustment)}</strong></div>`);
     if(calc.membershipAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Membership discount (${calc.membershipRate}%)</span><strong>− ${currency(calc.membershipAmount)}</strong></div>`);
     if(calc.offerAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Offer · ${esc(calc.offer?.name||'Discount')}</span><strong>− ${currency(calc.offerAmount)}</strong></div>`);
     if(calc.otherDiscount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Other discount${data.discountType==='Percent (%)'?` (${Number(data.discount||0)}%)`:''}</span><strong>− ${currency(calc.otherDiscount)}</strong></div>`);
-    if(calc.discount>0&&discountRows.length>1) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Total discounts</span><strong>− ${currency(calc.discount)}</strong></div>`);
+    if(calc.discount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Total discounts</span><strong>− ${currency(calc.discount)}</strong></div>`);
     const taxRow=calc.tax>0||calc.taxPercent>0?`<div class="bill-breakup-row"><span>GST / tax (${calc.taxPercent}%)</span><strong>${currency(calc.tax)}</strong></div>`:'';
     const roundOffRow=calc.roundOff>0?`<div class="bill-breakup-row is-discount"><span>Round-off adjustment</span><strong>− ${currency(calc.roundOff)}</strong></div>`:'';
     const noteHtml=calc.error?`<p class="bill-breakup-note">${esc(calc.error)}</p>`:'';
@@ -2580,11 +2580,12 @@ function showBill(id) {
     `<div class="reminder-row"><div class="reminder-copy"><strong>Subtotal</strong></div><strong>${currency(bill.subtotal??bill.total)}</strong></div>`,
     Number(bill.packageAdjustment||0)?`<div class="reminder-row"><div class="reminder-copy"><strong>Package adjustment</strong></div><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:'',
     ...billDiscountBreakdown(bill).map((discount)=>`<div class="reminder-row"><div class="reminder-copy"><strong>${esc(discount.label)}</strong></div><strong>− ${currency(discount.amount)}</strong></div>`),
+    Number(bill.discount||0)?`<div class="reminder-row"><div class="reminder-copy"><strong>Total discounts</strong></div><strong>− ${currency(bill.discount)}</strong></div>`:'',
     Number(bill.tax||0)?`<div class="reminder-row"><div class="reminder-copy"><strong>Tax (${Number(bill.taxPercent||0)}%)</strong></div><strong>${currency(bill.tax)}</strong></div>`:'',
     Number(bill.roundOff||0)?`<div class="reminder-row"><div class="reminder-copy"><strong>Round-off adjustment</strong></div><strong>− ${currency(bill.roundOff)}</strong></div>`:'',
     `<div class="reminder-row"><div class="reminder-copy"><strong>Total</strong></div><strong>${currency(bill.total)}</strong></div>`
   ].filter(Boolean).join('');
-  document.querySelector('#modalRoot').innerHTML=`<div class="modal-backdrop"><section class="modal"><div class="modal-header"><div><h2>Bill ${esc(bill.id)}</h2><p>${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})} · ${esc(bill.customer)}</p></div><button class="modal-close" aria-label="Close">×</button></div><div class="modal-body"><div class="profile-stats"><div class="profile-stat"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="profile-stat"><span>Paid</span><strong>${currency(bill.paid)}</strong></div><div class="profile-stat"><span>Balance</span><strong>${currency(bill.due)}</strong></div></div><div class="section-label">Services & products</div>${(bill.lineItems||[]).map((item)=>`<div class="reminder-row"><div class="reminder-copy"><strong>${esc(item.name)} · ${item.quantity}</strong><span>${esc(item.type)} · ${currency(item.unitPrice)} each</span></div><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('')||`<div class="reminder-row"><div class="reminder-copy"><strong>${esc(bill.service)}</strong><span>${esc(bill.staff||'')}</span></div><strong>${currency(bill.total)}</strong></div>`}<div class="section-label">Bill breakup</div>${breakupRows}<div class="section-label">Payment history</div>${payments.map((item)=>`<div class="reminder-row"><span class="reminder-icon green">₹</span><div class="reminder-copy"><strong>${esc(item.mode)} · ${currency(item.amount)}</strong><span>${fmtDate(item.date)}</span></div></div>`).join('')||'<div class="empty-state">No payments recorded.</div>'}<div class="section-label">Refunds & adjustments</div>${refunds.map((item)=>`<div class="reminder-row"><span class="reminder-icon">↶</span><div class="reminder-copy"><strong>${esc(item.type)} · ${currency(item.amount)}</strong><span>${esc(item.reason)} · ${fmtDate(item.date)} · Approved by ${esc(item.approvedBy)}</span></div></div>`).join('')||'<div class="empty-state">No refunds or cancellations recorded.</div>'}</div><div class="modal-footer"><button class="button" data-bill-modal-print="${esc(bill.id)}">Print bill</button>${bill.due>0?`<button class="button" data-bill-modal-payment="${esc(bill.id)}">Record payment</button>`:''}${!bill.cancelled?`<button class="button danger" data-bill-modal-refund="${esc(bill.id)}">Refund / cancel</button>`:''}</div></section></div>`;
+  document.querySelector('#modalRoot').innerHTML=`<div class="modal-backdrop"><section class="modal"><div class="modal-header"><div><h2>Bill ${esc(bill.id)}</h2><p>${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})} · ${esc(bill.customer)}</p></div><button class="modal-close" aria-label="Close">×</button></div><div class="modal-body"><div class="profile-stats"><div class="profile-stat"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="profile-stat"><span>Paid</span><strong>${currency(bill.paid)}</strong></div><div class="profile-stat"><span>Balance</span><strong>${currency(bill.due)}</strong></div></div><div class="section-label">Services & products</div>${(bill.lineItems||[]).map((item)=>`<div class="reminder-row"><div class="reminder-copy"><strong>${esc(item.name)} · ${item.quantity}</strong><span>${esc(item.type)} · ${currency(item.unitPrice)} each</span></div><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('')||`<div class="reminder-row"><div class="reminder-copy"><strong>${esc(bill.service)}</strong><span>${esc(bill.staff||'')}</span></div><strong>${currency(bill.total)}</strong></div>`}<div class="section-label">Bill breakup</div>${breakupRows}${bill.notes?`<div class="section-label">Note</div><div class="notice-banner bill-note">${esc(bill.notes)}</div>`:''}<div class="section-label">Payment history</div>${payments.map((item)=>`<div class="reminder-row"><span class="reminder-icon green">₹</span><div class="reminder-copy"><strong>${esc(item.mode)} · ${currency(item.amount)}</strong><span>${fmtDate(item.date)}</span></div></div>`).join('')||'<div class="empty-state">No payments recorded.</div>'}<div class="section-label">Refunds & adjustments</div>${refunds.map((item)=>`<div class="reminder-row"><span class="reminder-icon">↶</span><div class="reminder-copy"><strong>${esc(item.type)} · ${currency(item.amount)}</strong><span>${esc(item.reason)} · ${fmtDate(item.date)} · Approved by ${esc(item.approvedBy)}</span></div></div>`).join('')||'<div class="empty-state">No refunds or cancellations recorded.</div>'}</div><div class="modal-footer"><button class="button" data-bill-modal-print="${esc(bill.id)}">Print bill</button>${!bill.cancelled?`<button class="button" data-bill-modal-edit="${esc(bill.id)}">Edit bill</button><button class="button danger" data-bill-modal-cancel="${esc(bill.id)}">Cancel bill</button>`:''}${bill.due>0?`<button class="button" data-bill-modal-payment="${esc(bill.id)}">Record payment</button>`:''}${!bill.cancelled&&Number(bill.due||0)<=0&&Number(bill.paid||0)>Number(bill.refunded||0)?`<button class="button danger" data-bill-modal-refund="${esc(bill.id)}">Refund</button>`:''}</div></section></div>`;
   const root=document.querySelector('#modalRoot');
   root.querySelector('.modal-close').addEventListener('click',closeModal);
   root.querySelector('.modal-backdrop').addEventListener('click',(event)=>{if(event.target.classList.contains('modal-backdrop'))closeModal();});
@@ -2604,7 +2605,37 @@ function showBill(id) {
     root.querySelector('.modal-footer')?.append(shareButton);
   }
   root.querySelector('[data-bill-modal-payment]')?.addEventListener('click',()=>openPaymentForm(savedBill));
+  root.querySelector('[data-bill-modal-edit]')?.addEventListener('click',()=>openBillEditForm(savedBill));
+  root.querySelector('[data-bill-modal-cancel]')?.addEventListener('click',()=>openCancelBillForm(savedBill));
   root.querySelector('[data-bill-modal-refund]')?.addEventListener('click',()=>openRefundForm(savedBill));
+}
+function openBillEditForm(bill) {
+  if(!bill||bill.cancelled)return toast('Cancelled bills cannot be edited.');
+  const content=`<div class="form-grid">${field('Client','customer','text',null,bill.customer,true)}${field('Mobile','mobile','tel',null,bill.mobile||currentCustomer(bill.customer)?.phone||'')}${field('Bill date','date','date',null,bill.date,true)}${field('Due date','dueDate','date',null,bill.dueDate||'')}${field('Beautician','staff','text',null,bill.staff||'')}${field('Note','notes','textarea',null,bill.notes||'')}</div><p class="form-hint">Payment history and billed services are kept unchanged; use the payment and refund actions for financial adjustments.</p>`;
+  modalForm(`Edit bill · ${bill.id}`,'Update client and bill details without changing recorded payments.',content,'Save changes',(data)=>{
+    const customer=data.customer.trim();
+    if(!customer)return showFormError('Enter a client name.');
+    if(data.dueDate&&data.dueDate<data.date)return showFormError('The due date cannot be before the bill date.');
+    bill.customer=customer;
+    bill.mobile=data.mobile.trim();
+    bill.date=data.date;
+    bill.dueDate=data.dueDate;
+    bill.staff=data.staff.trim();
+    bill.notes=data.notes.trim();
+    logActivity(`Updated details for ${bill.id}`);
+    if(persist('Bill details updated')){closeModal();render();}
+  },true);
+}
+function openCancelBillForm(bill) {
+  if(!bill||bill.cancelled)return toast('This bill is already cancelled.');
+  modalForm(`Cancel bill · ${bill.id}`,'The bill will remain in history and be marked as cancelled.',`<div class="form-grid">${field('Reason','reason','textarea',null,'',true)}${field('Cancelled by','approvedBy','text',null,activeUser?.email||'Owner',true)}${field('Date','date','date',null,dateISO(),true)}</div>`,'Cancel bill',(data)=>{
+    bill.refunds||=[];
+    bill.refunds.push({id:`RF-${Date.now()}`,type:'Cancel bill',amount:0,reason:data.reason,approvedBy:data.approvedBy,date:data.date});
+    bill.cancelled=true;
+    bill.due=0;
+    logActivity(`Cancelled bill ${bill.id}`);
+    if(persist('Bill cancelled; original record retained')){closeModal();render();}
+  });
 }
 function openPaymentForm(bill) {
   if(!bill||bill.due<=0) return toast('This bill has no outstanding balance.');
@@ -2624,14 +2655,17 @@ function openPaymentForm(bill) {
 }
 function openRefundForm(bill) {
   if(!bill||bill.cancelled) return toast('This bill is already cancelled.');
-  modalForm(`Refund or cancel · ${bill.id}`,'The original bill remains in history for audit.', `<div class="form-grid">${field('Action','type',null,['Partial refund','Full refund','Cancel bill'],'Partial refund')}${field('Refund amount (₹)','amount','number',null,String(Math.max(0,Number(bill.paid)-Number(bill.refunded||0))))}${field('Reason','reason','textarea',null,'',true)}${field('Approved by','approvedBy','text',null,activeUser?.email||'Owner',true)}${field('Refund mode','mode',null,['Cash','UPI','Debit Card','Bank Transfer'],'UPI')}${field('Date','date','date',null,dateISO(),true)}</div>`, 'Save adjustment', (data) => {
+  if(Number(bill.due||0)>0)return toast('Refunds are unavailable while this bill has an outstanding balance.');
+  const refundableAmount=Number(bill.paid||0)-Number(bill.refunded||0);
+  if(refundableAmount<=0)return toast('This bill has no refundable payment.');
+  modalForm(`Refund · ${bill.id}`,'The original bill remains in history for audit.', `<div class="form-grid">${field('Action','type',null,['Partial refund','Full refund'],'Partial refund')}${field('Refund amount (₹)','amount','number',null,String(refundableAmount))}${field('Reason','reason','textarea',null,'',true)}${field('Approved by','approvedBy','text',null,activeUser?.email||'Owner',true)}${field('Refund mode','mode',null,['Cash','UPI','Debit Card','Bank Transfer'],'UPI')}${field('Date','date','date',null,dateISO(),true)}</div>`, 'Save refund', (data) => {
     const refundAmount=Number(data.amount||0);
-    if(data.type!=='Cancel bill'&&(refundAmount<=0||refundAmount>Number(bill.paid)-Number(bill.refunded||0))) return showFormError('Refund cannot be greater than the amount already paid.');
-    const refund={id:`RF-${Date.now()}`,type:data.type,amount:data.type==='Cancel bill'?0:refundAmount,reason:data.reason,approvedBy:data.approvedBy,mode:data.mode,date:data.date};
+    if(refundAmount<=0||refundAmount>Number(bill.paid)-Number(bill.refunded||0)) return showFormError('Refund cannot be greater than the amount already paid.');
+    const refund={id:`RF-${Date.now()}`,type:data.type,amount:refundAmount,reason:data.reason,approvedBy:data.approvedBy,mode:data.mode,date:data.date};
     bill.refunds ||= [];
     bill.refunds.push(refund);
     bill.refunded=Number(bill.refunded||0)+refund.amount;
-    if(data.type==='Cancel bill'||data.type==='Full refund') { bill.cancelled=true; bill.due=0; }
+    if(data.type==='Full refund') { bill.cancelled=true; bill.due=0; }
     logActivity(`${data.type} recorded for ${bill.id}`);
     if(persist(`${data.type} recorded; original bill retained`)) { closeModal(); render(); }
   });
@@ -3581,6 +3615,7 @@ function billPdfFile(bill) {
     {label:'Subtotal',amount:currency(bill.subtotal??bill.total)},
     ...(Number(bill.packageAdjustment||0)?[{label:'Package adjustment',amount:`− ${currency(bill.packageAdjustment)}`}]:[]),
     ...billDiscountBreakdown(bill).map((discount)=>({label:discount.label,amount:`− ${currency(discount.amount)}`})),
+    ...(Number(bill.discount||0)?[{label:'Total discounts',amount:`− ${currency(bill.discount)}`}]:[]),
     ...(Number(bill.tax||0)?[{label:`Tax (${Number(bill.taxPercent||0)}%)`,amount:currency(bill.tax)}]:[]),
     ...(Number(bill.roundOff||0)?[{label:'Round-off adjustment',amount:`− ${currency(bill.roundOff)}`}]:[]),
     {label:'Total',amount:currency(bill.total),total:true},
@@ -3682,7 +3717,7 @@ function printBill(id,format='a4',targetWindow=null) {
   const lines=(bill.lineItems||[{type:'Service',name:bill.service,quantity:1,unitPrice:bill.subtotal??bill.total}]).map((item)=>`<div class="row"><span>${esc(item.name)} × ${Number(item.quantity||1)}<small>${esc(item.type)} · ${currency(item.unitPrice)} each</small></span><strong>${currency(Number(item.quantity||1)*Number(item.unitPrice||0))}</strong></div>`).join('');
   const payments=(bill.paymentSplits||[]).map((item)=>`${esc(item.mode)} ${currency(item.amount)}`).join(' · ')||`${esc(bill.paymentMode||'Payment')} · ${currency(bill.paid)}`;
   const paper=format==='thermal'?'@page{size:80mm auto;margin:4mm}body{max-width:72mm;padding:4mm;font-size:12px}.brand{font-size:22px}.row{padding:5px 0}.total{font-size:16px}':'@page{size:A4;margin:18mm}body{max-width:520px;padding:24px;font-size:14px}.row{padding:9px 0}.total{font-size:20px}';
-  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}<br><strong>Beautician:</strong> ${esc(bill.staff||'—')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div><p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
+  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}<br><strong>Beautician:</strong> ${esc(bill.staff||'—')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}${Number(bill.discount||0)?`<div class="row"><span>Total discounts</span><strong>− ${currency(bill.discount)}</strong></div>`:''}${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
   popup.document.close();
 }
 document.querySelector('#navigation').addEventListener('click',(event)=>{const item=event.target.closest('[data-page]');if(item)navigate(item.dataset.page);});

@@ -463,7 +463,13 @@ textarea.form-control { min-height: 65px; resize: vertical; line-height: 1.5; }
 .service-choice-price small { color: #a18b95; font-size: 8px; }
 .service-choice-price strong { color: #573447; font-size: 11px; font-variant-numeric: tabular-nums; }
 .form-hint { color: #999991; font-size: 8px; line-height: 1.4; }
-.modal-footer { display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--line); padding: 13px 22px 17px; }
+.modal-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--line); padding: 13px 22px 17px; }
+.record-detail-modal { width: min(760px,100%); }
+.record-detail-modal .profile-detail { min-width: 0; }
+.record-detail-action-field { grid-column: 1 / -1; }
+.record-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.record-detail-actions .button { flex: 1 1 145px; min-width: 0; height: auto; overflow-wrap: anywhere; text-align: center; white-space: normal; }
+.bill-note { margin: 0; }
 .profile-top { display: flex; gap: 13px; align-items: center; padding-bottom: 17px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .profile-top .person-avatar { width: 48px; height: 48px; font-size: 15px; }
 .profile-top h3 { font-family: 'Playfair Display',serif; font-size: 20px; margin: 0 0 4px; }
@@ -958,6 +964,7 @@ table { font-size: 14px; }
 }
 @media (max-width: 560px) {
   .modal-footer { flex-wrap: wrap; }
+  .record-detail-actions .button { flex-basis: 100%; }
   .bill-breakup-header { flex-wrap: wrap; }
 }
 
