@@ -15,10 +15,13 @@ function loadBillingHelpers() {
   const showEnd = source.indexOf('function openExpenseForm(', showStart);
   const consumeStart = source.indexOf('function consumeProductBatches(');
   const consumeEnd = source.indexOf('function openStockForm(', consumeStart);
+  const productStart = source.indexOf('function openProductForm(');
+  const productEnd = source.indexOf('function openStaffForm(', productStart);
   assert.ok(start !== -1 && end !== -1, 'Expected billing calculation helpers in app.js');
   assert.ok(shareStart !== -1 && printStart !== -1 && printEnd !== -1, 'Expected bill sharing and printing in app.js');
   assert.ok(showStart !== -1 && showEnd !== -1, 'Expected showBill in app.js');
   assert.ok(consumeStart !== -1 && consumeEnd !== -1, 'Expected product batch helpers in app.js');
+  assert.ok(productStart !== -1 && productEnd !== -1, 'Expected openProductForm in app.js');
 
   let lastWrittenHtml = '';
   const openedUrls = [];
@@ -100,8 +103,14 @@ function loadBillingHelpers() {
     render: () => {},
     persist: () => true,
     logActivity: () => {},
-    showFormError: () => {},
+    showFormError: (msg) => { context.lastFormError = msg; },
+    shiftDate: (days) => `2026-12-${String(days).padStart(2, '0')}`,
     field: (label, name) => `<input name="${name}" aria-label="${label}">`,
+    hairLengthField: (value = 'Medium') => `<select name="hair" data-value="${value}"></select>`,
+    serviceChoices: (services, selected = []) => `<div data-services="${selected.join(',')}"></div>`,
+    selectedServices: (form) => form?.services || [],
+    refreshSearchableSelect: () => {},
+    getCelebrationOffer: () => null,
     modalForm: (...args) => forms.push(args),
     activeUser: { email: 'owner@example.test' },
     openPaymentForm: () => {},
@@ -117,6 +126,8 @@ function loadBillingHelpers() {
         { id: 'PR-1', name: 'Serum', price: 350, stock: 5, category: 'Retail' }
       ],
       customers: [],
+      suppliers: [],
+      staff: [{ name: 'Sana' }, { name: 'Nisha' }],
       memberships: [],
       packageRedemptions: [],
       stockMovements: [],
@@ -135,7 +146,8 @@ function loadBillingHelpers() {
     source.slice(showStart, showEnd),
     source.slice(shareStart, printStart),
     source.slice(printStart, printEnd),
-    source.slice(consumeStart, consumeEnd)
+    source.slice(consumeStart, consumeEnd),
+    source.slice(productStart, productEnd)
   ].join('\n');
   vm.runInContext(snippet, context);
   return { context, modalRoot, modalActions, forms, openedUrls, downloadedFiles, downloadLinks, getLastPrintedHtml: () => lastWrittenHtml };
@@ -381,70 +393,92 @@ test('bill details expose edit and cancel actions but no refund action for a due
   assert.equal(forms.length, 0);
 });
 
-test('bill editing updates client details and recalculates the original bill', () => {
+test('bill editing uses the create-bill layout and recalculates the original bill', () => {
   const { context, forms } = loadBillingHelpers();
   const payment = { id: 'PAY-1', amount: 200, date: '2026-11-28', mode: 'UPI' };
   const bill = {
     id: 'B-EDIT', date: '2026-11-28', dueDate: '', customer: 'Asha', mobile: '9876543210',
     staff: 'Sana', notes: '', total: 499, subtotal: 499, paid: 200, due: 299,
+    paymentMode: 'UPI', paymentSplits: [{ mode: 'UPI', amount: 200 }],
+    services: ['Haircut'],
     lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
     paymentHistory: [payment], refunds: []
   };
 
   context.openBillEditForm(bill);
+  const content = forms[0][2];
+  assert.match(content, /id="billBreakup"/);
+  assert.match(content, /data-services="Haircut"/);
+
   const onSubmit = forms[0][4];
   onSubmit({
-    customer: 'Bela', mobile: '9999999999', date: '2026-11-29',
-    dueDate: '2026-12-10', staff: 'Nisha', notes: 'Updated service note',
-    lineKeys: '0', lineType_0: 'Service', lineName_0: 'Haircut', lineQuantity_0: '1', linePrice_0: '599',
-    packageAdjustment: '0', membershipDiscount: '0', offerDiscount: '0', offerName: '',
-    discountInput: '0', discountType: 'Flat (₹)', taxPercent: '0',
-    packageMember: 'No package session', packageService: '',
-    paymentKeys: '0', paymentId_0: 'PAY-1', paymentAmount_0: '200', paymentMode_0: 'UPI',
-    paymentDate_0: '2026-11-28', paymentNote_0: '', refundKeys: ''
-  });
+    customer: 'Bela', date: '2026-11-29', dueDate: '2026-12-10', staff: 'Nisha',
+    hair: 'Medium', product: 'No product', quantity: '1',
+    membership: 'No membership or package', redeemPackage: 'No', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', discountType: 'Flat (₹)', taxPercent: '0',
+    paymentMode: 'UPI', paid: '200', notes: 'Updated service note'
+  }, { services: ['Hair Spa'] });
 
   assert.equal(bill.customer, 'Bela');
-  assert.equal(bill.mobile, '9999999999');
   assert.equal(bill.date, '2026-11-29');
   assert.equal(bill.dueDate, '2026-12-10');
   assert.equal(bill.staff, 'Nisha');
   assert.equal(bill.notes, 'Updated service note');
-  assert.equal(bill.lineItems[0].unitPrice, 599);
-  assert.equal(bill.total, 599);
+  assert.equal(bill.total, 850);
   assert.equal(bill.paymentHistory[0].id, payment.id);
-  assert.equal(bill.due, 399);
+  assert.equal(bill.due, 650);
 });
 
-test('bill editing updates payment and refund history and recalculates the remaining due', () => {
+test('editing only a discount preserves services and recalculates the total', () => {
   const { context, forms } = loadBillingHelpers();
   const bill = {
-    id: 'B-HISTORY', date: '2026-11-28', customer: 'Asha', total: 499, subtotal: 499,
-    paid: 200, due: 299, lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
-    paymentHistory: [{ id: 'PAY-HISTORY', mode: 'UPI', amount: 200, date: '2026-11-28' }], refunds: []
+    id: 'B-DISCOUNT-EDIT', date: '2026-11-28', customer: 'Asha', total: 499, subtotal: 499,
+    paid: 0, due: 499, services: ['Haircut'],
+    lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    paymentHistory: [], refunds: []
   };
   context.openBillEditForm(bill);
   forms[0][4]({
-    customer: 'Asha', mobile: '', date: '2026-11-28', dueDate: '', staff: '', notes: '',
-    lineKeys: '0', lineType_0: 'Service', lineName_0: 'Haircut', lineQuantity_0: '1', linePrice_0: '600',
-    packageAdjustment: '0', membershipDiscount: '0', offerDiscount: '0', offerName: '',
-    discountInput: '0', discountType: 'Flat (₹)', taxPercent: '0',
-    packageMember: 'No package session', packageService: '',
-    paymentKeys: '0', paymentId_0: 'PAY-HISTORY', paymentAmount_0: '250', paymentMode_0: 'Cash',
-    paymentDate_0: '2026-11-29', paymentNote_0: 'Corrected payment',
-    refundKeys: '0', refundId_0: 'RF-HISTORY', refundType_0: 'Partial refund',
-    refundAmount_0: '25', refundReason_0: 'Adjustment', refundApprovedBy_0: 'Owner',
-    refundMode_0: 'UPI', refundDate_0: '2026-11-30'
-  });
+    customer: 'Asha', date: '2026-11-28', dueDate: '', staff: 'Sana',
+    hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', redeemPackage: 'No', membershipDiscount: '0',
+    offer: 'No offer', discount: '50', discountType: 'Flat (₹)', taxPercent: '0',
+    paymentMode: 'Credit', paid: '0', notes: ''
+  }, { services: ['Haircut'] });
 
-  assert.equal(bill.total, 600);
+  assert.equal(bill.lineItems[0].name, 'Haircut');
+  assert.equal(bill.lineItems[0].unitPrice, 499);
+  assert.equal(bill.otherDiscount, 50);
+  assert.equal(bill.total, 449);
+});
+
+test('bill editing updates payment splits and preserves refunds when recalculating due', () => {
+  const { context, forms } = loadBillingHelpers();
+  const bill = {
+    id: 'B-HISTORY', date: '2026-11-28', customer: 'Asha', total: 499, subtotal: 499,
+    paid: 200, refunded: 25, due: 274, services: ['Haircut'],
+    paymentMode: 'UPI', paymentSplits: [{ mode: 'UPI', amount: 200 }],
+    lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    paymentHistory: [{ id: 'PAY-HISTORY', mode: 'UPI', amount: 200, date: '2026-11-28' }],
+    refunds: [{ id: 'RF-HISTORY', type: 'Partial refund', amount: 25, reason: 'Adjustment', date: '2026-11-29' }]
+  };
+  context.openBillEditForm(bill);
+  forms[0][4]({
+    customer: 'Asha', date: '2026-11-28', dueDate: '', staff: 'Sana',
+    hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', redeemPackage: 'No', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', discountType: 'Flat (₹)', taxPercent: '0',
+    paymentMode: 'Cash', paid: '250', notes: ''
+  }, { services: ['Haircut'] });
+
+  assert.equal(bill.total, 499);
   assert.equal(bill.paid, 250);
   assert.equal(bill.refunded, 25);
-  assert.equal(bill.due, 325);
+  assert.equal(bill.due, 274);
+  assert.equal(bill.paymentMode, 'Cash');
   assert.equal(bill.paymentHistory[0].mode, 'Cash');
-  assert.equal(bill.paymentHistory[0].note, 'Corrected payment');
-  assert.equal(bill.refunds[0].reason, 'Adjustment');
-  assert.equal(context.state.paymentHistory[0].id, 'PAY-HISTORY');
+  assert.equal(bill.paymentHistory[0].amount, 250);
+  assert.equal(context.state.paymentHistory[0].billId, 'B-HISTORY');
 });
 
 test('bill edits reconcile product stock and package session balances', () => {
@@ -474,12 +508,12 @@ test('bill edits reconcile product stock and package session balances', () => {
 
   context.openBillEditForm(bill);
   forms[0][4]({
-    customer: 'Asha', mobile: '', date: '2026-11-28', dueDate: '', staff: '', notes: '',
-    lineKeys: '0', lineType_0: 'Retail product', lineName_0: 'Serum', lineQuantity_0: '3', linePrice_0: '400',
-    packageAdjustment: '0', membershipDiscount: '0', offerDiscount: '0', offerName: '',
-    discountInput: '0', discountType: 'Flat (₹)', taxPercent: '0',
-    packageMember: 'No package session', packageService: '', paymentKeys: '', refundKeys: ''
-  });
+    customer: 'Asha', date: '2026-11-28', dueDate: '', staff: 'Sana',
+    hair: '', product: 'Serum (3 in stock)', quantity: '3',
+    membership: 'No membership or package', redeemPackage: 'No', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', discountType: 'Flat (₹)', taxPercent: '0',
+    paymentMode: 'Credit', paid: '0', notes: ''
+  }, { services: [] });
 
   assert.equal(product.stock, 2);
   assert.equal(product.batches[0].remaining, 2);
@@ -487,7 +521,7 @@ test('bill edits reconcile product stock and package session balances', () => {
   assert.equal(context.state.packageRedemptions.length, 0);
   assert.equal(member.remainingSessions, 3);
   assert.equal(member.usedSessions, 0);
-  assert.equal(bill.total, 1200);
+  assert.equal(bill.total, 1050);
   assert.equal(context.state.stockMovements.at(-1).quantity, -1);
 });
 
@@ -536,4 +570,26 @@ test('bill sharing includes the PDF and thank-you message, with a WhatsApp fallb
   await context.shareBill(bill);
   assert.equal(nativeShares[0].files[0].type,'application/pdf');
   assert.match(nativeShares[0].text,/look forward to welcoming you again/);
+});
+
+test('retail products require a positive retail price and can be edited in inventory', () => {
+  const { context, forms } = loadBillingHelpers();
+  context.openProductForm();
+  forms[0][4]({
+    name: 'Abed', category: 'Retail', brand: '', unit: 'Units', supplier: 'Not specified',
+    stock: '4', minimum: '2', cost: '250', price: '0', expiry: '2027-01-01'
+  });
+  assert.match(context.lastFormError, /retail price greater than ₹0/i);
+  assert.equal(context.state.products.some((p) => p.name === 'Abed'), false);
+
+  const existing = { id: 'PR-2', name: 'Abed', category: 'Retail', brand: '', unit: 'Units', supplier: '', stock: 4, minimum: 2, cost: 250, price: 0, expiry: '' };
+  context.state.products.push(existing);
+  context.openProductForm(existing);
+  forms[1][4]({
+    name: 'Abed', category: 'Retail', brand: 'Luxe', unit: 'Bottle', supplier: 'Not specified',
+    minimum: '2', cost: '250', price: '450', expiry: '2027-01-01'
+  });
+  assert.equal(existing.price, 450);
+  assert.equal(existing.stock, 4);
+  assert.equal(existing.brand, 'Luxe');
 });

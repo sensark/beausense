@@ -1001,7 +1001,7 @@ function renderInventory() {
     const batches=(item.batches||[]).filter((batch)=>Number(batch.remaining??batch.quantity??0)>0);
     const expiringDates=batches.filter(expiresSoon).map((batch)=>batch.expiry).sort();
     const earliestExpiry=(inventoryFilter==='expiring'?expiringDates[0]:batches.map((batch)=>batch.expiry).filter(Boolean).sort()[0])||item.expiry;
-    return `<tr><td><div class="table-person"><span class="metric-icon ${item.category === 'Retail' ? 'green' : 'gold'}">${item.category === 'Retail' ? '▤' : '✳'}</span><span><strong>${esc(item.name)}</strong><small>${esc(item.brand||item.id)} · ${esc(item.category)} · ${esc(item.unit||'units')} · ${batches.length} live batches</small></span></div></td><td>${item.openingStock??item.stock}</td><td>${item.purchased||0}</td><td>${item.usedSold||0}</td><td><strong>${item.stock}</strong> ${item.stock<=0?'<span class="status overdue">Out</span>':item.stock<=item.minimum?'<span class="status pending">Low</span>':'units'}</td><td>${item.minimum}</td><td>${currency(item.cost)}</td><td>${item.price ? currency(item.price) : 'Studio use'}</td><td>${fmtDate(earliestExpiry)}</td><td><button class="button small" data-adjust-stock="${esc(item.id)}">Adjust</button></td></tr>`;
+    return `<tr><td><div class="table-person"><span class="metric-icon ${item.category === 'Retail' ? 'green' : 'gold'}">${item.category === 'Retail' ? '▤' : '✳'}</span><span><strong>${esc(item.name)}</strong><small>${esc(item.brand||item.id)} · ${esc(item.category)} · ${esc(item.unit||'units')} · ${batches.length} live batches</small></span></div></td><td>${item.openingStock??item.stock}</td><td>${item.purchased||0}</td><td>${item.usedSold||0}</td><td><strong>${item.stock}</strong> ${item.stock<=0?'<span class="status overdue">Out</span>':item.stock<=item.minimum?'<span class="status pending">Low</span>':'units'}</td><td>${item.minimum}</td><td>${currency(item.cost)}</td><td>${item.price ? currency(item.price) : 'Studio use'}</td><td>${fmtDate(earliestExpiry)}</td><td><div class="table-actions"><button class="button small" data-edit-product="${esc(item.id)}">Edit</button><button class="button small" data-adjust-stock="${esc(item.id)}">Adjust</button></div></td></tr>`;
   }).join('');
   const suppliers = state.suppliers.map((supplier) => `<tr><td><strong>${esc(supplier.name)}</strong><small class="muted-cell"> · ${esc(supplier.contactPerson||'')}</small></td><td>${esc(supplier.phone)}${supplier.whatsapp?` · WA ${esc(supplier.whatsapp)}`:''}</td><td>${esc(supplier.products || '—')}</td><td>${currency(supplier.balance)}</td><td><span class="status ${supplier.balance ? 'pending' : 'paid'}">${supplier.balance ? 'Outstanding' : 'Clear'}</span></td><td>${supplier.balance?`<button class="button small" data-supplier-payment="${esc(supplier.name)}">Pay</button>`:''}</td></tr>`).join('');
   const purchases=(state.purchases||[]).slice().reverse().map((purchase)=>`<tr><td>${fmtDate(purchase.date)}</td><td>${esc(purchase.supplier)}</td><td>${esc(purchase.invoiceNumber||'—')}</td><td>${esc(purchase.product)} · ${purchase.quantity}</td><td>${currency(purchase.total)}</td><td>${currency(purchase.paid)}</td><td>${currency(purchase.outstanding)}</td><td>${fmtDate(purchase.expiry)}</td></tr>`).join('');
@@ -1617,6 +1617,7 @@ function bindPageEvents() {
     persist('Reminder snoozed for 7 days'); render();
   }));
   document.querySelector('#inactiveThreshold')?.addEventListener('change',(event)=>{inactiveThreshold=Number(event.target.value)||60;render();});
+  document.querySelectorAll('[data-edit-product]').forEach((el) => el.addEventListener('click', () => openProductForm(state.products.find((product) => product.id === el.dataset.editProduct))));
   document.querySelectorAll('[data-adjust-stock]').forEach((el) => el.addEventListener('click', () => openStockForm(el.dataset.adjustStock)));
   document.querySelectorAll('[data-supplier-payment]').forEach((el)=>el.addEventListener('click',()=>openSupplierPayment(state.suppliers.find((supplier)=>supplier.name===el.dataset.supplierPayment))));
   document.querySelectorAll('[data-edit-service]').forEach((el)=>el.addEventListener('click',()=>openServiceForm(state.services.find((service)=>service.id===el.dataset.editService))));
@@ -2362,7 +2363,8 @@ function openAppointmentForm(appointment = null) {
 function roundCurrencyAmount(value) {
   return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 }
-function calculateBillBreakup(data, services, memberships) {
+function calculateBillBreakup(data, services, memberships, options = {}) {
+  const { existingProductQuantities = null, existingRedemptionMemberId = '', refundedAmount = 0 } = options;
   const product = state.products.find((item) => (data.product || '').startsWith(item.name));
   const quantity = Number(data.quantity || 1);
   if (!services.length && !product) return { error: 'Choose at least one service or retail product.', lineItems: [], subtotal: 0, packageAdjustment: 0, membershipRate: 0, membershipAmount: 0, offer: null, offerAmount: 0, otherDiscount: 0, discount: 0, taxable: 0, taxPercent: Number(data.taxPercent || 0), tax: 0, rawTotal: 0, total: 0, roundOff: 0, paid: 0, due: 0, splitValues: [], product: null, quantity: 1, packageRedeemed: false, member: null, includedService: '' };
@@ -2378,8 +2380,9 @@ function calculateBillBreakup(data, services, memberships) {
     return { error: 'One of the selected services has no valid price. Update its rate card before billing.', lineItems: [], subtotal: 0, packageAdjustment: 0, membershipRate: 0, membershipAmount: 0, offer: null, offerAmount: 0, otherDiscount: 0, discount: 0, taxable: 0, taxPercent: Number(data.taxPercent || 0), tax: 0, rawTotal: 0, total: 0, roundOff: 0, paid: 0, due: 0, splitValues: [], product: null, quantity: 1, packageRedeemed: false, member: null, includedService: '' };
   }
   let error = '';
-  if (product && (!Number.isInteger(quantity) || quantity < 1 || quantity > product.stock)) {
-    error = `Enter a whole quantity between 1 and ${product.stock} for ${product.name}.`;
+  const maxProductStock = product ? Number(product.stock || 0) + Number(existingProductQuantities?.get(product.id) || 0) : 0;
+  if (product && (!Number.isInteger(quantity) || quantity < 1 || quantity > maxProductStock)) {
+    error = `Enter a whole quantity between 1 and ${maxProductStock} for ${product.name}.`;
   }
   const productPrice=Number(product?.price);
   if (!error && product && (!Number.isFinite(productPrice)||productPrice<=0)) {
@@ -2393,7 +2396,8 @@ function calculateBillBreakup(data, services, memberships) {
   const offer = state.offers.find((item) => item.name === data.offer);
   const packageRedeemed = data.redeemPackage === 'Yes' && member?.type === 'Package';
   if (!error && data.redeemPackage === 'Yes' && member?.type !== 'Package') error = 'Choose an active package before redeeming a session.';
-  if (!error && packageRedeemed && Number(member.remainingSessions ?? 0) <= 0) error = 'This package has no remaining sessions.';
+  const keepingExistingSession = Boolean(packageRedeemed && existingRedemptionMemberId && String(member?.id || '') === String(existingRedemptionMemberId));
+  if (!error && packageRedeemed && !keepingExistingSession && Number(member.remainingSessions ?? 0) <= 0) error = 'This package has no remaining sessions.';
   const packageMaster = packageRedeemed ? state.packageMasters.find((item) => item.id === member.packageId) : null;
   if (!error && packageRedeemed && packageMaster && !services.some((name) => packageMaster.services.includes(name))) error = 'The selected service is not included in this package.';
   const includedService = packageMaster?.services.find((name) => services.includes(name)) || '';
@@ -2446,12 +2450,13 @@ function calculateBillBreakup(data, services, memberships) {
   const roundOff = roundCurrencyAmount(rawTotal - total);
   const splitValues = [['Cash', Number(data.cashSplit || 0)], ['UPI', Number(data.upiSplit || 0)], ['Debit Card', Number(data.cardSplit || 0)], ['Bank Transfer', Number(data.bankSplit || 0)]].filter(([, amount]) => amount > 0);
   const paid = data.paymentMode === 'Multiple' ? roundCurrencyAmount(splitValues.reduce((sum, [, amount]) => sum + amount, 0)) : roundCurrencyAmount(Number(data.paid || 0));
-  if (!error && (!Number.isFinite(paid) || paid < 0 || paid > total || splitValues.some(([, amount]) => !Number.isFinite(amount) || amount < 0))) {
+  const netPaid = roundCurrencyAmount(Math.max(0, paid - Number(refundedAmount || 0)));
+  if (!error && (!Number.isFinite(paid) || paid < 0 || netPaid > total || splitValues.some(([, amount]) => !Number.isFinite(amount) || amount < 0))) {
     error = 'Payment amounts must be non-negative and cannot exceed the bill total.';
   }
   if (!error && data.paymentMode === 'Multiple' && !splitValues.length) error = 'Enter at least one payment split.';
   if (data.paymentMode !== 'Multiple' && data.paymentMode !== 'Credit' && paid > 0) splitValues.splice(0, splitValues.length, [data.paymentMode, paid]);
-  const due = roundCurrencyAmount(Math.max(0, total - paid));
+  const due = roundCurrencyAmount(Math.max(0, total - netPaid));
   return { error, lineItems, subtotal, packageAdjustment, membershipRate, membershipAmount, offer, offerAmount, otherDiscount, discount, taxable, taxPercent, tax, rawTotal, total, roundOff, paid, due, splitValues, product, quantity, packageRedeemed, member, includedService };
 }
 function billDiscountBreakdown(bill) {
@@ -2465,6 +2470,61 @@ function billDiscountBreakdown(bill) {
   const unclassifiedDiscount=Math.max(0,recordedDiscount-packageAdjustment-membershipDiscount-offerDiscount);
   if(unclassifiedDiscount>0)breakdown.push({label:Number(bill.otherDiscount||0)>0?'Other discount':'Discounts',amount:unclassifiedDiscount});
   return breakdown;
+}
+function billFormContent({
+  customerNames, customer = '', availableServices, preselectedServices = [], hair = 'Medium',
+  staffNames, staff = '', productChoices, product = 'No product', quantity = '1',
+  membershipChoices, membership = 'No membership or package', redeemPackage = 'No',
+  membershipDiscount = '0', offerChoices, offer = 'No offer', discount = '0',
+  discountType = 'Flat (₹)', taxPercent = '0', paymentMode = 'UPI', paid = '0',
+  cashSplit = '0', upiSplit = '0', cardSplit = '0', bankSplit = '0',
+  dueDate = '', date = '', notes = ''
+}) {
+  return `<div class="form-grid">${field('Client','customer',null,customerNames,customer,true)}${serviceChoices(availableServices,preselectedServices,'cards')}<div class="form-field full"><span class="form-hint">Service rates and retail product prices are used for this bill. Add a service or a retail product.</span></div>${hairLengthField(hair)}${field('Beautician','staff',null,staffNames,staff)}${field('Retail product','product',null,productChoices,product)}${field('Product quantity','quantity','number',null,String(quantity))}${field('Membership / package','membership',null,membershipChoices,membership)}${field('Redeem one package session?','redeemPackage',null,['No','Yes'],redeemPackage)}${field('Membership discount (%)','membershipDiscount','number',null,String(membershipDiscount))}${field('Offer','offer',null,offerChoices,offer)}${field('Other discount','discount','number',null,String(discount))}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],discountType)}${field('GST / tax (%)','taxPercent','number',null,String(taxPercent))}${field('Payment mode','paymentMode',null,['Cash','UPI','Debit Card','Bank Transfer','Credit','Multiple'],paymentMode)}${field('Amount received (₹)','paid','number',null,String(paid))}${field('Cash split (₹)','cashSplit','number',null,String(cashSplit))}${field('UPI split (₹)','upiSplit','number',null,String(upiSplit))}${field('Card split (₹)','cardSplit','number',null,String(cardSplit))}${field('Bank transfer split (₹)','bankSplit','number',null,String(bankSplit))}${field('Due date','dueDate','date',null,dueDate)}${field('Bill date','date','date',null,date,true)}${field('Note','notes','textarea',null,notes)}<div class="form-field full"><span class="form-hint">Unpaid balances are recorded as customer credit. Multiple mode adds cash, UPI, card and bank transfer splits.</span></div></div><section class="bill-breakup" id="billBreakup" aria-live="polite"></section>`;
+}
+function mountBillFormPreview(billForm, memberships, options = {}) {
+  if(!billForm)return;
+  const { autoCelebrationOffer = false, calcOptions = {}, refundedAmount = 0 } = options;
+  const breakupEl=billForm.querySelector('#billBreakup');
+  const applyCelebrationOfferForCustomer=()=>{
+    const customerSelect=billForm.querySelector('[name="customer"]');
+    const offerSelect=billForm.querySelector('[name="offer"]');
+    if(!customerSelect||!offerSelect||offerSelect.value!=='No offer')return;
+    const customer=currentCustomer(customerSelect.value);
+    if(!customer)return;
+    const birthdayOffer=matchesSegment(customer,'birthday')?getCelebrationOffer('Birthday'):null;
+    const anniversaryOffer=matchesSegment(customer,'anniversary')?getCelebrationOffer('Anniversary'):null;
+    const match=birthdayOffer||anniversaryOffer;
+    if(match&&[...offerSelect.options].some((option)=>option.value===match.name)){
+      offerSelect.value=match.name;
+      refreshSearchableSelect(offerSelect);
+    }
+  };
+  const renderBillBreakup=()=>{
+    if(!breakupEl)return;
+    const data=Object.fromEntries(new FormData(billForm).entries());
+    const services=selectedServices(billForm);
+    const calc=calculateBillBreakup(data,services,memberships,calcOptions);
+    const itemsHtml=calc.lineItems.map((item)=>`<div class="bill-breakup-row"><span>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''} <small>(${esc(item.type)})</small></span><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('');
+    const discountRows=[];
+    if(calc.packageAdjustment>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Package adjustment</span><strong>− ${currency(calc.packageAdjustment)}</strong></div>`);
+    if(calc.membershipAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Membership discount (${calc.membershipRate}%)</span><strong>− ${currency(calc.membershipAmount)}</strong></div>`);
+    if(calc.offerAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Offer · ${esc(calc.offer?.name||'Discount')}</span><strong>− ${currency(calc.offerAmount)}</strong></div>`);
+    if(calc.otherDiscount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Other discount${data.discountType==='Percent (%)'?` (${Number(data.discount||0)}%)`:''}</span><strong>− ${currency(calc.otherDiscount)}</strong></div>`);
+    if(calc.discount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Total discounts</span><strong>− ${currency(calc.discount)}</strong></div>`);
+    const taxRow=calc.tax>0||calc.taxPercent>0?`<div class="bill-breakup-row"><span>GST / tax (${calc.taxPercent}%)</span><strong>${currency(calc.tax)}</strong></div>`:'';
+    const roundOffRow=calc.roundOff>0?`<div class="bill-breakup-row is-discount"><span>Round-off adjustment</span><strong>− ${currency(calc.roundOff)}</strong></div>`:'';
+    const refundedRow=Number(refundedAmount||0)>0?`<div class="bill-breakup-row is-discount"><span>Refunded</span><strong>− ${currency(refundedAmount)}</strong></div>`:'';
+    const noteHtml=calc.error?`<p class="bill-breakup-note">${esc(calc.error)}</p>`:'';
+    breakupEl.innerHTML=`<div class="bill-breakup-header"><strong>Bill breakup</strong><span>Confirm amounts before saving & printing</span></div><div class="bill-breakup-rows">${itemsHtml}<div class="bill-breakup-row is-subtotal"><span>Subtotal</span><strong>${currency(calc.subtotal)}</strong></div>${discountRows.join('')}${taxRow}${roundOffRow}<div class="bill-breakup-row is-total"><span>Total payable</span><strong>${currency(calc.total)}</strong></div><div class="bill-breakup-row is-payment"><span>Amount received · ${esc(data.paymentMode||'UPI')}</span><strong>${currency(calc.paid)}</strong></div>${refundedRow}<div class="bill-breakup-row is-payment"><span>Balance due</span><strong>${currency(calc.due)}</strong></div></div>${noteHtml}`;
+  };
+  if(autoCelebrationOffer){
+    applyCelebrationOfferForCustomer();
+    billForm.querySelector('[name="customer"]')?.addEventListener('change',applyCelebrationOfferForCustomer);
+  }
+  billForm.addEventListener('input',renderBillBreakup);
+  billForm.addEventListener('change',renderBillBreakup);
+  renderBillBreakup();
 }
 function openBillForm(appointment = null) {
   appointment=resolveLatestAppointment(appointment,state.appointments);
@@ -2500,7 +2560,20 @@ function openBillForm(appointment = null) {
     if(shouldPrint&&printWindow)printBill(id,'a4',printWindow);
     else if(shouldPrint)toast('Bill saved. Allow pop-ups to print it, or use the print action in the bill register.');
   };
-  const content=`<div class="form-grid">${field('Client','customer',null,customerNames,appointment?.customer||'',true)}${serviceChoices(availableServices,preselectedServices,'cards')}<div class="form-field full"><span class="form-hint">Service rates and retail product prices are used for this bill. Add a service or a retail product.</span></div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,state.staff.map((s) => s.name),appointment?.staff||state.staff[0]?.name)}${field('Retail product','product',null,productChoices,'No product')}${field('Product quantity','quantity','number',null,'1')}${field('Membership / package','membership',null,['No membership or package',...memberships.map((item)=>`${item.name} · ${item.customer}`)],'No membership or package')}${field('Redeem one package session?','redeemPackage',null,['No','Yes'],'No')}${field('Membership discount (%)','membershipDiscount','number',null,'0')}${field('Offer','offer',null,['No offer',...state.offers.filter((offer)=>offer.status==='Active').map((offer)=>offer.name)],'No offer')}${field('Other discount','discount','number',null,'0')}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],'Flat (₹)')}${field('GST / tax (%)','taxPercent','number',null,'0')}${field('Payment mode','paymentMode',null,['Cash','UPI','Debit Card','Bank Transfer','Credit','Multiple'],'UPI')}${field('Amount received (₹)','paid','number',null,'0')}${field('Cash split (₹)','cashSplit','number',null,'0')}${field('UPI split (₹)','upiSplit','number',null,'0')}${field('Card split (₹)','cardSplit','number',null,'0')}${field('Bank transfer split (₹)','bankSplit','number',null,'0')}${field('Due date','dueDate','date',null,shiftDate(14))}${field('Bill date','date','date',null,dateISO(),true)}<div class="form-field full"><span class="form-hint">Unpaid balances are recorded as customer credit. Multiple mode adds cash, UPI, card and bank transfer splits.</span></div></div><section class="bill-breakup" id="billBreakup" aria-live="polite"></section>`;
+  const content=billFormContent({
+    customerNames,
+    customer: appointment?.customer || '',
+    availableServices,
+    preselectedServices,
+    hair: appointment?.hair || 'Medium',
+    staffNames: state.staff.map((s) => s.name),
+    staff: appointment?.staff || state.staff[0]?.name || '',
+    productChoices,
+    membershipChoices: ['No membership or package',...memberships.map((item)=>`${item.name} · ${item.customer}`)],
+    offerChoices: ['No offer',...state.offers.filter((offer)=>offer.status==='Active').map((offer)=>offer.name)],
+    dueDate: shiftDate(14),
+    date: dateISO()
+  });
   modalForm('Create a bill', 'Services, retail products, discounts, tax and split payments.', content, 'Save bill', async(data,form) => {
     if(savingBill)return;
     if(pendingBill){printAfterSave=false;await savePendingBill(form,false);return;}
@@ -2510,7 +2583,7 @@ function openBillForm(appointment = null) {
     const { lineItems, subtotal, packageAdjustment, membershipAmount, offer, offerAmount, otherDiscount, discount, taxPercent, tax, total, roundOff, paid, due, splitValues, product, quantity, packageRedeemed, member, includedService } = calc;
     const batchAllocations=product?consumeProductBatches(product,quantity):[];
     if(product&&!batchAllocations)return showFormError('Product batch balances do not match current stock. Reconcile inventory batches before billing this product.');
-    const bill={id:`MSB-${String(1001+state.bills.length).padStart(4,'0')}`,date:data.date,dueDate:data.dueDate,customer:data.customer,mobile:currentCustomer(data.customer)?.phone||'',service:services.join(' · ')||lineItems.map((item)=>item.name).join(' · '),services,lineItems,products:product?[{id:product.id,name:product.name,quantity,unitPrice:product.price}]:[],staff:data.staff,subtotal,packageAdjustment,membershipDiscount:membershipAmount,offerId:offer?.id||'',offerName:offer?.name||'',offerDiscount:offerAmount,otherDiscount,discount,discountInput:Number(data.discount||0),discountType:data.discountType,taxPercent,tax,roundOff,total,paid,due,paymentMode:data.paymentMode,paymentSplits:splitValues.map(([mode,amount])=>({mode,amount})),paymentHistory:splitValues.map(([mode,amount])=>({mode,amount,date:data.date,amount})),refunds:[],cancelled:false};
+    const bill={id:`MSB-${String(1001+state.bills.length).padStart(4,'0')}`,date:data.date,dueDate:data.dueDate,customer:data.customer,mobile:currentCustomer(data.customer)?.phone||'',hair:data.hair||'',notes:String(data.notes||'').trim(),service:services.join(' · ')||lineItems.map((item)=>item.name).join(' · '),services,lineItems,products:product?[{id:product.id,name:product.name,quantity,unitPrice:product.price}]:[],staff:data.staff,subtotal,packageAdjustment,membershipLabel:member?`${member.name} · ${member.customer}`:'',membershipRate:calc.membershipRate,membershipDiscount:membershipAmount,offerId:offer?.id||'',offerName:offer?.name||'',offerDiscount:offerAmount,otherDiscount,discount,discountInput:Number(data.discount||0),discountType:data.discountType,taxPercent,tax,roundOff,total,paid,due,paymentMode:data.paymentMode,paymentSplits:splitValues.map(([mode,amount])=>({mode,amount})),paymentHistory:splitValues.map(([mode,amount])=>({mode,amount,date:data.date})),refunds:[],cancelled:false};
     state.bills.push(bill);
     const customer = currentCustomer(data.customer);
     if(customer) { customer.spent=Number(customer.spent||0)+total; customer.visits=Number(customer.visits||0)+1; customer.lastVisit = data.date; }
@@ -2546,44 +2619,7 @@ function openBillForm(appointment = null) {
     billForm.requestSubmit();
   });
   billForm?.querySelector('.modal-footer')?.append(printButton);
-  const breakupEl=billForm?.querySelector('#billBreakup');
-  const applyCelebrationOfferForCustomer=()=>{
-    if(!billForm)return;
-    const customerSelect=billForm.querySelector('[name="customer"]');
-    const offerSelect=billForm.querySelector('[name="offer"]');
-    if(!customerSelect||!offerSelect||offerSelect.value!=='No offer')return;
-    const customer=currentCustomer(customerSelect.value);
-    if(!customer)return;
-    const birthdayOffer=matchesSegment(customer,'birthday')?getCelebrationOffer('Birthday'):null;
-    const anniversaryOffer=matchesSegment(customer,'anniversary')?getCelebrationOffer('Anniversary'):null;
-    const match=birthdayOffer||anniversaryOffer;
-    if(match&&[...offerSelect.options].some((option)=>option.value===match.name)){
-      offerSelect.value=match.name;
-      refreshSearchableSelect(offerSelect);
-    }
-  };
-  const renderBillBreakup=()=>{
-    if(!billForm||!breakupEl)return;
-    const data=Object.fromEntries(new FormData(billForm).entries());
-    const services=selectedServices(billForm);
-    const calc=calculateBillBreakup(data,services,memberships);
-    const itemsHtml=calc.lineItems.map((item)=>`<div class="bill-breakup-row"><span>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''} <small>(${esc(item.type)})</small></span><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('');
-    const discountRows=[];
-    if(calc.packageAdjustment>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Package adjustment</span><strong>− ${currency(calc.packageAdjustment)}</strong></div>`);
-    if(calc.membershipAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Membership discount (${calc.membershipRate}%)</span><strong>− ${currency(calc.membershipAmount)}</strong></div>`);
-    if(calc.offerAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Offer · ${esc(calc.offer?.name||'Discount')}</span><strong>− ${currency(calc.offerAmount)}</strong></div>`);
-    if(calc.otherDiscount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Other discount${data.discountType==='Percent (%)'?` (${Number(data.discount||0)}%)`:''}</span><strong>− ${currency(calc.otherDiscount)}</strong></div>`);
-    if(calc.discount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Total discounts</span><strong>− ${currency(calc.discount)}</strong></div>`);
-    const taxRow=calc.tax>0||calc.taxPercent>0?`<div class="bill-breakup-row"><span>GST / tax (${calc.taxPercent}%)</span><strong>${currency(calc.tax)}</strong></div>`:'';
-    const roundOffRow=calc.roundOff>0?`<div class="bill-breakup-row is-discount"><span>Round-off adjustment</span><strong>− ${currency(calc.roundOff)}</strong></div>`:'';
-    const noteHtml=calc.error?`<p class="bill-breakup-note">${esc(calc.error)}</p>`:'';
-    breakupEl.innerHTML=`<div class="bill-breakup-header"><strong>Bill breakup</strong><span>Confirm amounts before saving & printing</span></div><div class="bill-breakup-rows">${itemsHtml}<div class="bill-breakup-row is-subtotal"><span>Subtotal</span><strong>${currency(calc.subtotal)}</strong></div>${discountRows.join('')}${taxRow}${roundOffRow}<div class="bill-breakup-row is-total"><span>Total payable</span><strong>${currency(calc.total)}</strong></div><div class="bill-breakup-row is-payment"><span>Amount received · ${esc(data.paymentMode||'UPI')}</span><strong>${currency(calc.paid)}</strong></div><div class="bill-breakup-row is-payment"><span>Balance due</span><strong>${currency(calc.due)}</strong></div></div>${noteHtml}`;
-  };
-  applyCelebrationOfferForCustomer();
-  billForm?.querySelector('[name="customer"]')?.addEventListener('change',applyCelebrationOfferForCustomer);
-  billForm?.addEventListener('input',renderBillBreakup);
-  billForm?.addEventListener('change',renderBillBreakup);
-  renderBillBreakup();
+  mountBillFormPreview(billForm,memberships,{autoCelebrationOffer:true});
 }
 function showBill(id) {
   const savedBill=state.bills.find((item)=>item.id===id);
@@ -2625,121 +2661,96 @@ function showBill(id) {
   root.querySelector('[data-bill-modal-refund]')?.addEventListener('click',()=>openRefundForm(savedBill));
 }
 function openBillEditForm(bill) {
-  if(!bill)return;
-  const memberKey=(member)=>String(member.id||`${member.name}::${member.customer}`);
-  const previousLines=bill.lineItems?.length?bill.lineItems.map((item)=>({...item})):
-    (bill.services||String(bill.service||'').split(' · ').filter(Boolean)).map((name)=>({type:'Service',name,quantity:1,unitPrice:Number(bill.total||0)/Math.max(1,(bill.services||String(bill.service||'').split(' · ').filter(Boolean)).length)}));
-  const previousProducts=bill.products?.length?bill.products.map((item)=>({...item})):
-    previousLines.filter((item)=>item.type==='Retail product').map((item)=>({id:state.products.find((product)=>product.name===item.name)?.id||'',name:item.name,quantity:item.quantity,unitPrice:item.unitPrice}));
-  const payments=(bill.paymentHistory?.length?bill.paymentHistory:state.paymentHistory?.filter((item)=>item.billId===bill.id)||[]).map((item)=>({...item}));
-  const refunds=(bill.refunds||[]).map((item)=>({...item}));
-  const packageMembers=(state.memberships||[]).filter((item)=>item.type==='Package'&&(item.status==='Active'||item.id===(state.packageRedemptions||[]).find((entry)=>entry.billId===bill.id)?.memberId));
-  const redemption=(state.packageRedemptions||[]).find((entry)=>entry.billId===bill.id);
-  const packageOptions=['No package session',...packageMembers.map((item)=>memberKey(item))];
-  const packageMember=packageMembers.find((item)=>memberKey(item)===redemption?.memberId);
-  let nextLineKey=previousLines.length;
-  let nextPaymentKey=payments.length;
-  let nextRefundKey=refunds.length;
-  const lineRow=(item,index)=>`<div class="form-grid bill-edit-row" data-bill-row="line" data-row-key="${index}"><div class="form-field"><label>Type</label><select class="form-control" name="lineType_${index}"><option ${item.type==='Service'?'selected':''}>Service</option><option ${item.type==='Retail product'?'selected':''}>Retail product</option></select></div>${field('Name','lineName_'+index,'text',null,item.name||'',true)}${field('Quantity','lineQuantity_'+index,'number',null,String(item.quantity||1),true)}${field('Unit price (₹)','linePrice_'+index,'number',null,String(item.unitPrice||0),true)}<div class="form-field"><button type="button" class="button small danger" data-remove-bill-row>Remove line</button></div></div>`;
-  const paymentRow=(item,index)=>`<div class="form-grid bill-edit-row" data-bill-row="payment" data-row-key="${index}"><input type="hidden" name="paymentId_${index}" value="${esc(item.id||'')}">${field('Amount received (₹)','paymentAmount_'+index,'number',null,String(item.amount||0),true)}${field('Mode','paymentMode_'+index,null,['Cash','UPI','Debit Card','Bank Transfer','Credit'],item.mode||'Cash',true)}${field('Payment date','paymentDate_'+index,'date',null,item.date||bill.date,true)}${field('Note','paymentNote_'+index,'text',null,item.note||'')}<div class="form-field"><button type="button" class="button small danger" data-remove-bill-row>Remove payment</button></div></div>`;
-  const refundRow=(item,index)=>`<div class="form-grid bill-edit-row" data-bill-row="refund" data-row-key="${index}"><input type="hidden" name="refundId_${index}" value="${esc(item.id||'')}">${field('Adjustment type','refundType_'+index,null,['Partial refund','Full refund','Cancel bill'],item.type||'Partial refund',true)}${field('Amount (₹)','refundAmount_'+index,'number',null,String(item.amount||0),true)}${field('Reason','refundReason_'+index,'text',null,item.reason||'',true)}${field('Approved by','refundApprovedBy_'+index,'text',null,item.approvedBy||'',true)}${field('Mode','refundMode_'+index,null,['Cash','UPI','Debit Card','Bank Transfer'],item.mode||'UPI')}${field('Date','refundDate_'+index,'date',null,item.date||bill.date,true)}<div class="form-field"><button type="button" class="button small danger" data-remove-bill-row>Remove adjustment</button></div></div>`;
-  const originalPackageAdjustment=Number(bill.packageAdjustment||0);
-  const originalMembershipDiscount=Number(bill.membershipDiscount||0);
-  const originalOfferDiscount=Number(bill.offerDiscount||0);
-  const originalOtherDiscount=Number(bill.otherDiscount??Math.max(0,Number(bill.discount||0)-originalPackageAdjustment-originalMembershipDiscount-originalOfferDiscount));
-  const discountBase=Math.max(0,Number(bill.subtotal||0)-originalPackageAdjustment-originalMembershipDiscount-originalOfferDiscount);
-  const discountInput=Number(bill.discountInput??(bill.discountType==='Percent (%)'&&discountBase>0?originalOtherDiscount*100/discountBase:originalOtherDiscount));
-  const content=`<div class="section-label">Bill and client details</div><div class="form-grid">${field('Client','customer','text',null,bill.customer,true)}${field('Mobile','mobile','tel',null,bill.mobile||currentCustomer(bill.customer)?.phone||'')}${field('Bill date','date','date',null,bill.date,true)}${field('Due date','dueDate','date',null,bill.dueDate||'')}${field('Beautician','staff','text',null,bill.staff||'')}${field('Note','notes','textarea',null,bill.notes||'')}</div><div class="section-label">Services and products</div><div id="billEditLines">${previousLines.map((item,index)=>lineRow(item,index)).join('')}</div><input type="hidden" name="lineKeys" value="${previousLines.map((_,index)=>index).join(',')}"><button type="button" class="button small" data-add-bill-row="line">＋ Add line item</button><div class="section-label">Discounts and tax</div><div class="form-grid">${field('Package adjustment (₹)','packageAdjustment','number',null,String(originalPackageAdjustment))}${field('Membership discount (₹)','membershipDiscount','number',null,String(originalMembershipDiscount))}${field('Offer name','offerName','text',null,bill.offerName||'')}${field('Offer discount (₹)','offerDiscount','number',null,String(originalOfferDiscount))}${field('Other discount','discountInput','number',null,String(discountInput))}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],bill.discountType==='Percent (%)'?'Percent (%)':'Flat (₹)')}${field('Tax (%)','taxPercent','number',null,String(bill.taxPercent||0))}</div><div class="section-label">Package redemption</div><div class="form-grid">${field('Package session','packageMember',null,packageOptions,packageMember?memberKey(packageMember):'No package session')}${field('Redeemed service','packageService','text',null,redemption?.service||'') }</div><div class="section-label">Payment history</div><div id="billEditPayments">${payments.map((item,index)=>paymentRow(item,index)).join('')}</div><input type="hidden" name="paymentKeys" value="${payments.map((_,index)=>index).join(',')}"><button type="button" class="button small" data-add-bill-row="payment">＋ Add payment</button><div class="section-label">Refunds and adjustments</div><div id="billEditRefunds">${refunds.map((item,index)=>refundRow(item,index)).join('')}</div><input type="hidden" name="refundKeys" value="${refunds.map((_,index)=>index).join(',')}"><button type="button" class="button small" data-add-bill-row="refund">＋ Add adjustment</button><p class="form-hint">Saving replaces this bill’s payment and adjustment records, recalculates its balance, and reconciles product stock and package sessions.</p>`;
-  modalForm(`Edit bill · ${bill.id}`,'Update bill details, line items, payment history and adjustments.',content,'Save changes',(data)=>{
-    const customer=String(data.customer||'').trim();
-    if(!customer)return showFormError('Enter a client name.');
-    if(!data.date)return showFormError('Enter a bill date.');
+  if(!bill||bill.cancelled)return toast('Cancelled bills cannot be edited.');
+  const customerNames=[...new Set([...(state.customers||[]).map((c)=>c.name),bill.customer].filter(Boolean))];
+  const preselectedServices=Array.isArray(bill.services)&&bill.services.length
+    ?bill.services
+    :(bill.lineItems||[]).filter((item)=>item.type==='Service').map((item)=>item.name);
+  const serviceList=preselectedServices.length?preselectedServices:String(bill.service||'').split(' · ').filter((name)=>name&&!bill.products?.some((product)=>product.name===name));
+  const availableServices=(state.services||[]).filter((service)=>service.active!==false||serviceList.includes(service.name));
+  const previousProducts=bill.products?.length
+    ?bill.products.map((item)=>({...item}))
+    :(bill.lineItems||[]).filter((item)=>item.type==='Retail product').map((item)=>({id:state.products.find((product)=>product.name===item.name)?.id||'',name:item.name,quantity:item.quantity,unitPrice:item.unitPrice}));
+  const firstProduct=previousProducts[0]||null;
+  const oldQuantities=new Map();
+  for(const item of previousProducts){
+    const product=state.products.find((entry)=>entry.id===item.id||entry.name===item.name);
+    if(product)oldQuantities.set(product.id,(oldQuantities.get(product.id)||0)+Number(item.quantity||0));
+  }
+  const retailProducts=(state.products||[]).filter((item)=>['Retail','Both'].includes(item.category)||oldQuantities.has(item.id));
+  const productChoices=['No product',...retailProducts.map((item)=>`${item.name} (${item.stock} in stock)`)];
+  const initialProductObj=firstProduct?retailProducts.find((item)=>item.id===firstProduct.id||item.name===firstProduct.name):null;
+  const initialProduct=initialProductObj?`${initialProductObj.name} (${initialProductObj.stock} in stock)`:'No product';
+  const priorRedemption=(state.packageRedemptions||[]).find((item)=>item.billId===bill.id);
+  const memberships=(state.memberships||[]).filter((item)=>item.status==='Active'||String(item.id||'')===String(priorRedemption?.memberId||''));
+  const membershipChoices=['No membership or package',...memberships.map((item)=>`${item.name} · ${item.customer}`)];
+  const priorMember=priorRedemption?memberships.find((item)=>String(item.id||'')===String(priorRedemption.memberId||'')):memberships.find((item)=>`${item.name} · ${item.customer}`===bill.membershipLabel);
+  const initialMembership=priorMember?`${priorMember.name} · ${priorMember.customer}`:(bill.membershipLabel&&membershipChoices.includes(bill.membershipLabel)?bill.membershipLabel:'No membership or package');
+  const offerChoices=['No offer',...new Set([...(state.offers||[]).filter((offer)=>offer.status==='Active').map((offer)=>offer.name),bill.offerName].filter(Boolean))];
+  const staffNames=[...new Set([...(state.staff||[]).map((s)=>s.name),bill.staff].filter(Boolean))];
+  const splits=bill.paymentSplits||[];
+  const splitAmount=(mode)=>splits.find((item)=>item.mode===mode)?.amount??0;
+  const initialHair=bill.hair||(servicesNeedHairLength(serviceList)?'Medium':'');
+  const initialMembershipRate=bill.membershipRate??(Number(bill.membershipDiscount||0)>0&&Number(bill.subtotal||0)>0?roundCurrencyAmount(Number(bill.membershipDiscount)*100/Math.max(1,Number(bill.subtotal)-Number(bill.packageAdjustment||0))):0);
+  const initialDiscount=bill.discountInput??bill.otherDiscount??Math.max(0,Number(bill.discount||0)-Number(bill.packageAdjustment||0)-Number(bill.membershipDiscount||0)-Number(bill.offerDiscount||0));
+  const refundedAmount=Number(bill.refunded||0);
+  const content=billFormContent({
+    customerNames,
+    customer: bill.customer||'',
+    availableServices,
+    preselectedServices: serviceList,
+    hair: initialHair,
+    staffNames,
+    staff: bill.staff||staffNames[0]||'',
+    productChoices,
+    product: initialProduct,
+    quantity: String(firstProduct?.quantity||1),
+    membershipChoices,
+    membership: initialMembership,
+    redeemPackage: priorRedemption||Number(bill.packageAdjustment||0)>0?'Yes':'No',
+    membershipDiscount: String(initialMembershipRate||0),
+    offerChoices,
+    offer: bill.offerName||'No offer',
+    discount: String(initialDiscount||0),
+    discountType: bill.discountType==='Percent (%)'?'Percent (%)':'Flat (₹)',
+    taxPercent: String(bill.taxPercent||0),
+    paymentMode: bill.paymentMode||'UPI',
+    paid: String(bill.paid||0),
+    cashSplit: String(splitAmount('Cash')),
+    upiSplit: String(splitAmount('UPI')),
+    cardSplit: String(splitAmount('Debit Card')),
+    bankSplit: String(splitAmount('Bank Transfer')),
+    dueDate: bill.dueDate||'',
+    date: bill.date||dateISO(),
+    notes: bill.notes||''
+  });
+  modalForm(`Edit bill · ${bill.id}`,'Services, retail products, discounts, tax and split payments.',content,'Save changes',(data,form)=>{
     if(data.dueDate&&data.dueDate<data.date)return showFormError('The due date cannot be before the bill date.');
-    const keys=(value)=>String(value||'').split(',').filter((key)=>/^\d+$/.test(key));
-    const lineKeys=keys(data.lineKeys);
-    if(!lineKeys.length)return showFormError('Add at least one service or product line.');
-    const lineItems=[];
-    for(const key of lineKeys){
-      const type=data[`lineType_${key}`];
-      const name=String(data[`lineName_${key}`]||'').trim();
-      const quantity=Number(data[`lineQuantity_${key}`]);
-      const unitPrice=Number(data[`linePrice_${key}`]);
-      if(!['Service','Retail product'].includes(type)||!name||!Number.isInteger(quantity)||quantity<1||!Number.isFinite(unitPrice)||unitPrice<=0)return showFormError('Each bill line needs a name, whole quantity and valid unit price.');
-      const previous=previousLines[Number(key)];
-      const product=type==='Retail product'?state.products.find((item)=>item.name===name):null;
-      if(type==='Retail product'&&(!product||!['Retail','Both'].includes(product.category)))return showFormError(`Choose a valid retail product for ${name}.`);
-      lineItems.push({...previous,type,name,quantity,unitPrice,...(type==='Retail product'?{productId:product.id}:{productId:undefined})});
-    }
-    const subtotal=roundCurrencyAmount(lineItems.reduce((sum,item)=>sum+item.quantity*item.unitPrice,0));
-    const packageAdjustment=Number(data.packageAdjustment||0);
-    const membershipDiscount=Number(data.membershipDiscount||0);
-    const offerDiscount=Number(data.offerDiscount||0);
-    const taxPercent=Number(data.taxPercent||0);
-    const discountType=data.discountType;
-    const discountValue=Number(data.discountInput||0);
-    if(![packageAdjustment,membershipDiscount,offerDiscount,taxPercent,discountValue].every((value)=>Number.isFinite(value)&&value>=0)||taxPercent>100||discountType==='Percent (%)'&&discountValue>100)return showFormError('Discounts and tax must be valid non-negative amounts, with percentages no greater than 100.');
-    const otherDiscount=discountType==='Percent (%)'?roundCurrencyAmount(Math.max(0,subtotal-packageAdjustment-membershipDiscount-offerDiscount)*discountValue/100):roundCurrencyAmount(discountValue);
-    const discount=roundCurrencyAmount(packageAdjustment+membershipDiscount+offerDiscount+otherDiscount);
-    if(discount>subtotal)return showFormError('Discounts cannot exceed the service and product amount.');
-    const tax=roundCurrencyAmount(Math.max(0,subtotal-discount)*taxPercent/100);
-    const rawTotal=roundCurrencyAmount(Math.max(0,subtotal-discount)+tax);
-    const total=Math.floor(rawTotal);
-    const roundOff=roundCurrencyAmount(rawTotal-total);
-    const payments=[];
-    for(const key of keys(data.paymentKeys)){
-      const amount=Number(data[`paymentAmount_${key}`]);
-      const mode=data[`paymentMode_${key}`];
-      const date=data[`paymentDate_${key}`];
-      if(!Number.isFinite(amount)||amount<=0||!['Cash','UPI','Debit Card','Bank Transfer','Credit'].includes(mode)||!date)return showFormError('Each payment must have a positive amount, mode and date.');
-      payments.push({id:String(data[`paymentId_${key}`]||`PAY-${Date.now()}-${key}`),billId:bill.id,customer,mode,amount,date,note:String(data[`paymentNote_${key}`]||'')});
-    }
-    const editedRefunds=[];
-    for(const key of keys(data.refundKeys)){
-      const amount=Number(data[`refundAmount_${key}`]);
-      const type=data[`refundType_${key}`];
-      const date=data[`refundDate_${key}`];
-      if(!Number.isFinite(amount)||amount<0||type!=='Cancel bill'&&amount<=0||!date)return showFormError('Each adjustment needs a valid type, amount and date.');
-      editedRefunds.push({id:String(data[`refundId_${key}`]||`RF-${Date.now()}-${key}`),type,amount,reason:String(data[`refundReason_${key}`]||''),approvedBy:String(data[`refundApprovedBy_${key}`]||''),mode:String(data[`refundMode_${key}`]||''),date});
-    }
-    const paid=roundCurrencyAmount(payments.reduce((sum,item)=>sum+item.amount,0));
-    const refunded=roundCurrencyAmount(editedRefunds.reduce((sum,item)=>sum+item.amount,0));
-    if(refunded>paid)return showFormError('Refunds and adjustments cannot exceed recorded payments.');
-    if(total<paid-refunded)return showFormError('The bill total cannot be below the net amount already paid. Edit the payment or refund records first.');
-    const packageMemberChoice=data.packageMember||'No package session';
-    const nextMember=packageMemberChoice==='No package session'?null:packageMembers.find((item)=>memberKey(item)===packageMemberChoice);
-    const packageService=String(data.packageService||'').trim();
-    if(packageMemberChoice!=='No package session'&&!nextMember)return showFormError('Choose a valid active package.');
-    if(nextMember){
-      if(!packageService)return showFormError('Enter the service covered by the package session.');
-      const master=state.packageMasters.find((item)=>item.id===nextMember.packageId);
-      if(master&&!master.services.includes(packageService))return showFormError('The redeemed service is not included in this package.');
-      if(!lineItems.some((item)=>item.type==='Service'&&item.name===packageService))return showFormError('The redeemed service must be included in the bill.');
-    }
-    const oldQuantities=new Map();
-    for(const item of previousProducts){
-      const product=state.products.find((entry)=>entry.id===item.id||entry.name===item.name);
-      if(product)oldQuantities.set(product.id,(oldQuantities.get(product.id)||0)+Number(item.quantity||0));
-    }
+    const services=selectedServices(form);
+    const calc=calculateBillBreakup(data,services,memberships,{
+      existingProductQuantities: oldQuantities,
+      existingRedemptionMemberId: priorRedemption?.memberId||'',
+      refundedAmount
+    });
+    if(calc.error)return showFormError(calc.error);
+    const { lineItems, subtotal, packageAdjustment, membershipAmount, offer, offerAmount, otherDiscount, discount, taxPercent, tax, total, roundOff, paid, due, splitValues, product, quantity, packageRedeemed, member, includedService } = calc;
     const newQuantities=new Map();
-    for(const item of lineItems.filter((entry)=>entry.type==='Retail product')){
-      const product=state.products.find((entry)=>entry.name===item.name);
-      newQuantities.set(product.id,(newQuantities.get(product.id)||0)+item.quantity);
-    }
+    if(product)newQuantities.set(product.id,quantity);
     const saleMovement=(state.stockMovements||[]).find((item)=>item.billId===bill.id&&item.movement==='Retail sale');
     for(const id of new Set([...oldQuantities.keys(),...newQuantities.keys()])){
-      const product=state.products.find((item)=>item.id===id);
-      const oldQuantity=oldQuantities.get(id)||0;
-      const newQuantity=newQuantities.get(id)||0;
-      if(!product||!Number.isInteger(oldQuantity)||!Number.isInteger(newQuantity)||Number(product.stock||0)+oldQuantity<newQuantity)return showFormError(`Not enough stock to update ${product?.name||'the selected product'}.`);
-      const batchCapacity=product.batches?.length?product.batches.reduce((sum,batch)=>sum+Number(batch.remaining||0),0)+oldQuantity:Number(product.stock||0)+oldQuantity;
-      if(newQuantity>batchCapacity)return showFormError(`Product batches do not contain enough stock for ${product.name}.`);
+      const target=state.products.find((item)=>item.id===id);
+      const oldQty=oldQuantities.get(id)||0;
+      const newQty=newQuantities.get(id)||0;
+      if(!target||Number(target.stock||0)+oldQty<newQty)return showFormError(`Not enough stock to update ${target?.name||'the selected product'}.`);
+      const batchCapacity=target.batches?.length?target.batches.reduce((sum,batch)=>sum+Number(batch.remaining||0),0)+oldQty:Number(target.stock||0)+oldQty;
+      if(newQty>batchCapacity)return showFormError(`Product batches do not contain enough stock for ${target.name}.`);
     }
-    const priorRedemption=(state.packageRedemptions||[]).find((item)=>item.billId===bill.id);
-    const priorMember=priorRedemption&&(state.memberships||[]).find((item)=>String(item.id)===String(priorRedemption.memberId));
-    const redemptionChanges=memberKey(nextMember||{})!==String(priorRedemption?.memberId||'')||Boolean(nextMember)!==Boolean(priorRedemption);
+    const nextMember=packageRedeemed?member:null;
+    const oldMember=priorRedemption?(state.memberships||[]).find((item)=>String(item.id)===String(priorRedemption.memberId)):null;
+    const redemptionChanges=String(nextMember?.id||'')!==String(priorRedemption?.memberId||'')||Boolean(nextMember)!==Boolean(priorRedemption);
     if(nextMember&&redemptionChanges&&Number(nextMember.remainingSessions||0)<=0)return showFormError('The selected package has no remaining sessions.');
     const oldCustomer=(state.customers||[]).find((item)=>item.name===bill.customer);
-    const newCustomer=(state.customers||[]).find((item)=>item.name===customer);
+    const newCustomer=(state.customers||[]).find((item)=>item.name===data.customer);
     if(oldCustomer&&oldCustomer!==newCustomer){
       oldCustomer.spent=Math.max(0,Number(oldCustomer.spent||0)-Number(bill.total||0));
       oldCustomer.visits=Math.max(0,Number(oldCustomer.visits||0)-1);
@@ -2751,35 +2762,35 @@ function openBillEditForm(bill) {
       newCustomer.spent=Math.max(0,Number(newCustomer.spent||0)-Number(bill.total||0)+total);
     }
     for(const id of new Set([...oldQuantities.keys(),...newQuantities.keys()])){
-      const product=state.products.find((item)=>item.id===id);
-      const oldQuantity=oldQuantities.get(id)||0;
-      const newQuantity=newQuantities.get(id)||0;
-      if(oldQuantity===newQuantity)continue;
+      const target=state.products.find((item)=>item.id===id);
+      const oldQty=oldQuantities.get(id)||0;
+      const newQty=newQuantities.get(id)||0;
+      if(oldQty===newQty)continue;
       const oldAllocations=saleMovement?.productId===id||!saleMovement?.productId&&oldQuantities.size===1?saleMovement?.batchAllocations||[]:[];
-      if(!product.batches?.length&&Number(product.stock||0)>0)consumeProductBatches(product,0);
+      if(!target.batches?.length&&Number(target.stock||0)>0)consumeProductBatches(target,0);
       let restored=0;
       for(const allocation of oldAllocations){
-        const quantity=Math.min(Number(allocation.quantity||0),Math.max(0,oldQuantity-restored));
-        if(quantity<=0)continue;
-        let batch=product.batches?.find((item)=>item.id===allocation.batchId||item.batch===allocation.batch);
-        if(!batch){product.batches||=[];batch={id:allocation.batchId||`BATCH-EDIT-${Date.now()}-${restored}`,batch:allocation.batch||'Restored bill stock',remaining:0,expiry:allocation.expiry||'',cost:Number(product.cost||0)};product.batches.push(batch);}
-        batch.remaining=Number(batch.remaining||0)+quantity;
-        restored+=quantity;
+        const allocQty=Math.min(Number(allocation.quantity||0),Math.max(0,oldQty-restored));
+        if(allocQty<=0)continue;
+        let batch=target.batches?.find((item)=>item.id===allocation.batchId||item.batch===allocation.batch);
+        if(!batch){target.batches||=[];batch={id:allocation.batchId||`BATCH-EDIT-${Date.now()}-${restored}`,batch:allocation.batch||'Restored bill stock',remaining:0,expiry:allocation.expiry||'',cost:Number(target.cost||0)};target.batches.push(batch);}
+        batch.remaining=Number(batch.remaining||0)+allocQty;
+        restored+=allocQty;
       }
-      if(restored<oldQuantity){product.batches||=[];product.batches.push({id:`BATCH-EDIT-${Date.now()}-${id}`,batch:'Bill edit adjustment',remaining:oldQuantity-restored,expiry:'',cost:Number(product.cost||0)});}
-      product.stock=Number(product.stock||0)+oldQuantity;
-      const batchAllocations=newQuantity?consumeProductBatches(product,newQuantity):[];
-      if(newQuantity&&!batchAllocations)return showFormError(`Product batches do not contain enough stock for ${product.name}.`);
-      product.stock-=newQuantity;
-      product.usedSold=Math.max(0,Number(product.usedSold||0)+newQuantity-oldQuantity);
+      if(restored<oldQty){target.batches||=[];target.batches.push({id:`BATCH-EDIT-${Date.now()}-${id}`,batch:'Bill edit adjustment',remaining:oldQty-restored,expiry:'',cost:Number(target.cost||0)});}
+      target.stock=Number(target.stock||0)+oldQty;
+      const batchAllocations=newQty?consumeProductBatches(target,newQty):[];
+      if(newQty&&!batchAllocations)return showFormError(`Product batches do not contain enough stock for ${target.name}.`);
+      target.stock-=newQty;
+      target.usedSold=Math.max(0,Number(target.usedSold||0)+newQty-oldQty);
       state.stockMovements||=[];
-      state.stockMovements.push({id:`ST-${Date.now()}-${id}`,productId:id,product:product.name,quantity:oldQuantity-newQuantity,movement:'Bill edit adjustment',date:data.date,billId:bill.id,batchAllocations});
+      state.stockMovements.push({id:`ST-${Date.now()}-${id}`,productId:id,product:target.name,quantity:oldQty-newQty,movement:'Bill edit adjustment',date:data.date,billId:bill.id,batchAllocations});
     }
-    if(priorRedemption&&redemptionChanges&&priorMember){
-      priorMember.remainingSessions=Number(priorMember.remainingSessions||0)+1;
-      priorMember.usedSessions=Math.max(0,Number(priorMember.usedSessions||0)-1);
-      if(priorMember.status==='Exhausted')priorMember.status='Active';
-      priorMember.benefit=`${priorMember.remainingSessions} sessions remaining`;
+    if(priorRedemption&&redemptionChanges&&oldMember){
+      oldMember.remainingSessions=Number(oldMember.remainingSessions||0)+1;
+      oldMember.usedSessions=Math.max(0,Number(oldMember.usedSessions||0)-1);
+      if(oldMember.status==='Exhausted')oldMember.status='Active';
+      oldMember.benefit=`${oldMember.remainingSessions} sessions remaining`;
     }
     if(nextMember&&redemptionChanges){
       nextMember.remainingSessions=Number(nextMember.remainingSessions||0)-1;
@@ -2790,70 +2801,66 @@ function openBillEditForm(bill) {
     state.packageRedemptions||=[];
     const redemptionIndex=state.packageRedemptions.findIndex((item)=>item.billId===bill.id);
     if(nextMember){
-      const updatedRedemption={...(redemption||{}),id:redemption?.id||`RED-${Date.now()}`,memberId:nextMember.id,package:nextMember.name,customer,service:packageService,staff:data.staff,date:data.date,billId:bill.id};
+      const updatedRedemption={...(priorRedemption||{}),id:priorRedemption?.id||`RED-${Date.now()}`,memberId:nextMember.id,package:nextMember.name,customer:data.customer,service:includedService||services[0],staff:data.staff,date:data.date,billId:bill.id};
       if(redemptionIndex>=0)state.packageRedemptions[redemptionIndex]=updatedRedemption;
       else state.packageRedemptions.unshift(updatedRedemption);
     }else if(redemptionIndex>=0)state.packageRedemptions.splice(redemptionIndex,1);
-    bill.customer=customer;
-    bill.mobile=String(data.mobile||'').trim();
+    const existingPayments=bill.paymentHistory?.length?bill.paymentHistory:(state.paymentHistory||[]).filter((item)=>item.billId===bill.id);
+    const existingSplitsKey=JSON.stringify((bill.paymentSplits||[]).map((item)=>[item.mode,Number(item.amount||0)]));
+    const nextSplitsKey=JSON.stringify(splitValues);
+    const paymentUnchanged=Number(bill.paid||0)===paid&&bill.paymentMode===data.paymentMode&&existingSplitsKey===nextSplitsKey&&existingPayments.length>0;
+    const nextPayments=paymentUnchanged
+      ?existingPayments.map((item)=>({...item,customer:data.customer}))
+      :splitValues.map(([mode,amount])=>({id:`PAY-${Date.now()}-${mode}`,billId:bill.id,customer:data.customer,mode,amount,date:data.date}));
+    bill.customer=data.customer;
+    bill.mobile=currentCustomer(data.customer)?.phone||bill.mobile||'';
     bill.date=data.date;
     bill.dueDate=data.dueDate||'';
-    bill.staff=String(data.staff||'').trim();
+    bill.hair=data.hair||'';
     bill.notes=String(data.notes||'').trim();
-    bill.services=lineItems.filter((item)=>item.type==='Service').map((item)=>item.name);
-    bill.service=lineItems.map((item)=>item.name).join(' · ');
+    bill.staff=data.staff;
+    bill.services=services;
+    bill.service=services.join(' · ')||lineItems.map((item)=>item.name).join(' · ');
     bill.lineItems=lineItems;
-    bill.products=lineItems.filter((item)=>item.type==='Retail product').map((item)=>{const product=state.products.find((entry)=>entry.name===item.name);return{id:product.id,name:item.name,quantity:item.quantity,unitPrice:item.unitPrice};});
+    bill.products=product?[{id:product.id,name:product.name,quantity,unitPrice:product.price}]:[];
     bill.subtotal=subtotal;
-    bill.packageAdjustment=roundCurrencyAmount(packageAdjustment);
-    bill.membershipDiscount=roundCurrencyAmount(membershipDiscount);
-    bill.offerName=String(data.offerName||'').trim();
-    bill.offerDiscount=roundCurrencyAmount(offerDiscount);
+    bill.packageAdjustment=packageAdjustment;
+    bill.membershipLabel=member?`${member.name} · ${member.customer}`:'';
+    bill.membershipRate=calc.membershipRate;
+    bill.membershipDiscount=membershipAmount;
+    bill.offerId=offer?.id||'';
+    bill.offerName=offer?.name||'';
+    bill.offerDiscount=offerAmount;
     bill.otherDiscount=otherDiscount;
     bill.discount=discount;
-    bill.discountInput=discountValue;
-    bill.discountType=discountType;
+    bill.discountInput=Number(data.discount||0);
+    bill.discountType=data.discountType;
     bill.taxPercent=taxPercent;
     bill.tax=tax;
     bill.roundOff=roundOff;
     bill.total=total;
-    bill.paymentHistory=payments;
-    bill.refunds=editedRefunds;
     bill.paid=paid;
-    bill.refunded=refunded;
-    bill.paymentMode=[...new Set(payments.map((item)=>item.mode))].length>1?'Multiple':payments[0]?.mode||bill.paymentMode||'Credit';
-    bill.offerId=state.offers.find((item)=>item.name===bill.offerName)?.id||'';
-    bill.paymentSplits=[...new Set(payments.map((item)=>item.mode))].map((mode)=>({mode,amount:roundCurrencyAmount(payments.filter((item)=>item.mode===mode).reduce((sum,item)=>sum+item.amount,0))}));
-    bill.cancelled=editedRefunds.some((item)=>['Cancel bill','Full refund'].includes(item.type));
-    bill.due=bill.cancelled?0:Math.max(0,roundCurrencyAmount(total-refunded-paid));
-    state.paymentHistory||=[];
-    state.paymentHistory=state.paymentHistory.filter((item)=>item.billId!==bill.id);
-    state.paymentHistory.push(...payments);
+    bill.due=due;
+    bill.paymentMode=data.paymentMode;
+    bill.paymentSplits=splitValues.map(([mode,amount])=>({mode,amount}));
+    bill.paymentHistory=nextPayments;
+    if(!paymentUnchanged){
+      state.paymentHistory||=[];
+      state.paymentHistory=state.paymentHistory.filter((item)=>item.billId!==bill.id);
+      state.paymentHistory.push(...nextPayments);
+    }
     if(newCustomer&&(!newCustomer.lastVisit||data.date>newCustomer.lastVisit))newCustomer.lastVisit=data.date;
     logActivity(`Updated bill ${bill.id}`);
     if(persist('Bill updated')){closeModal();render();}
   },true);
-  const form=document.querySelector('#activeForm');
-  form?.addEventListener('click',(event)=>{
-    const add=event.target.closest('[data-add-bill-row]');
-    if(add){
-      const group=add.dataset.addBillRow;
-      const keysInput=form.querySelector(`[name="${group==='line'?'lineKeys':group==='payment'?'paymentKeys':'refundKeys'}"]`);
-      const keys=String(keysInput.value||'').split(',').filter(Boolean);
-      const key=group==='line'?nextLineKey++:group==='payment'?nextPaymentKey++:nextRefundKey++;
-      keys.push(String(key));
-      keysInput.value=keys.join(',');
-      const markup=group==='line'?lineRow({type:'Service',name:'',quantity:1,unitPrice:1},key):group==='payment'?paymentRow({amount:0,mode:'Cash',date:bill.date},key):refundRow({type:'Partial refund',amount:0,date:bill.date},key);
-      form.querySelector(group==='line'?'#billEditLines':group==='payment'?'#billEditPayments':'#billEditRefunds').insertAdjacentHTML('beforeend',markup);
-      return;
-    }
-    const remove=event.target.closest('[data-remove-bill-row]');
-    if(!remove)return;
-    const row=remove.closest('[data-bill-row]');
-    const group=row.dataset.billRow;
-    const keysInput=form.querySelector(`[name="${group==='line'?'lineKeys':group==='payment'?'paymentKeys':'refundKeys'}"]`);
-    keysInput.value=String(keysInput.value||'').split(',').filter((key)=>key!==row.dataset.rowKey).join(',');
-    row.remove();
+  const billForm=document.querySelector('#activeForm');
+  mountBillFormPreview(billForm,memberships,{
+    calcOptions: {
+      existingProductQuantities: oldQuantities,
+      existingRedemptionMemberId: priorRedemption?.memberId||'',
+      refundedAmount
+    },
+    refundedAmount
   });
 }
 function openCancelBillForm(bill) {
@@ -3014,8 +3021,36 @@ function openServiceForm(service = null) {
     document.querySelector('#activeForm [name="priceType"]').value='Fixed';
   });
 }
-function openProductForm() {
-  modalForm('Add a product', 'Keep retail products and studio consumables separate.', `<div class="form-grid">${field('Product name','name','text',null,'',true)}${field('Type','category',null,['Consumable','Retail','Both'],'Retail')}${field('Brand','brand','text')}${field('Unit','unit',null,['Units','Bottle','Pack','Tube','Kg','Litre'],'Units')}${field('Supplier','supplier',null,['Not specified',...state.suppliers.map((s)=>s.name)],'Not specified')}${field('Opening stock','stock','number',null,'0',true)}${field('Low-stock alert at','minimum','number',null,'5',true)}${field('Unit cost (₹)','cost','number',null,'0')}${field('Retail price (₹)','price','number',null,'0')}${field('Expiry date','expiry','date',null,shiftDate(180))}</div>`, 'Save product', (data) => { const stock=Number(data.stock),minimum=Number(data.minimum),cost=Number(data.cost),price=Number(data.price||0);if(stock<0||minimum<0||cost<0||price<0||!Number.isInteger(stock)||!Number.isInteger(minimum))return showFormError('Enter whole non-negative stock quantities and valid prices.');const id=`PR-${String(state.products.length+1).padStart(2,'0')}`;state.products.push({ ...data, id, stock, openingStock:stock,purchased:0,usedSold:0, batches:stock?[{id:`BATCH-OPEN-${id}`,batch:'Opening stock',remaining:stock,cost,expiry:data.expiry||''}]:[], minimum,cost,price,supplier:data.supplier==='Not specified'?'':data.supplier }); logActivity(`Added product ${data.name}`); if(persist('Product added to stock list')) { closeModal(); render(); } });
+function openProductForm(product = null) {
+  const isEdit=Boolean(product);
+  const supplierOptions=['Not specified',...new Set([...(state.suppliers||[]).map((s)=>s.name),product?.supplier].filter(Boolean))];
+  const stockField=isEdit?'':field('Opening stock','stock','number',null,'0',true);
+  const body=`<div class="form-grid">${field('Product name','name','text',null,product?.name||'',true)}${field('Type','category',null,['Consumable','Retail','Both'],product?.category||'Retail')}${field('Brand','brand','text',null,product?.brand||'')}${field('Unit','unit',null,['Units','Bottle','Pack','Tube','Kg','Litre'],product?.unit||'Units')}${field('Supplier','supplier',null,supplierOptions,product?.supplier||'Not specified')}${stockField}${field('Low-stock alert at','minimum','number',null,String(product?.minimum??5),true)}${field('Unit cost (₹)','cost','number',null,String(product?.cost??0))}${field('Retail price (₹)','price','number',null,String(product?.price??0))}${field('Expiry date','expiry','date',null,product?.expiry||shiftDate(180))}</div>`;
+  modalForm(isEdit?`Edit product · ${product.name}`:'Add a product',isEdit?'Update product details, unit cost and retail selling price. Use Adjust for stock changes.':'Keep retail products and studio consumables separate.',body,isEdit?'Save changes':'Save product',(data)=>{
+    const name=String(data.name||'').trim();
+    if(!name)return showFormError('Enter a product name.');
+    const duplicate=state.products.find((item)=>item.id!==product?.id&&String(item.name||'').trim().toLowerCase()===name.toLowerCase());
+    if(duplicate)return showFormError(`A product named ${duplicate.name} already exists.`);
+    const stock=isEdit?Number(product.stock||0):Number(data.stock);
+    const minimum=Number(data.minimum),cost=Number(data.cost||0),price=Number(data.price||0);
+    if((!isEdit&&(!Number.isInteger(stock)||stock<0))||!Number.isInteger(minimum)||minimum<0||!Number.isFinite(cost)||cost<0||!Number.isFinite(price)||price<0){
+      return showFormError('Enter whole non-negative stock quantities and valid prices.');
+    }
+    if(['Retail','Both'].includes(data.category)&&price<=0){
+      return showFormError('Set a retail price greater than ₹0 for retail products.');
+    }
+    const supplier=data.supplier==='Not specified'?'':data.supplier;
+    if(isEdit){
+      Object.assign(product,{name,category:data.category,brand:data.brand,unit:data.unit,supplier,minimum,cost,price,expiry:data.expiry||''});
+      logActivity(`Updated product ${product.name}`);
+      if(persist('Product updated')){closeModal();render();}
+      return;
+    }
+    const id=`PR-${String(state.products.length+1).padStart(2,'0')}`;
+    state.products.push({...data,name,id,stock,openingStock:stock,purchased:0,usedSold:0,batches:stock?[{id:`BATCH-OPEN-${id}`,batch:'Opening stock',remaining:stock,cost,expiry:data.expiry||''}]:[],minimum,cost,price,supplier});
+    logActivity(`Added product ${name}`);
+    if(persist('Product added to stock list')){closeModal();render();}
+  });
 }
 function openStaffForm(member=null) {
   const memberRoles=teamMemberRoles(member);

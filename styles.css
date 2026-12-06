@@ -339,6 +339,10 @@ h1 { margin-bottom: 5px; font-family: 'Playfair Display', serif; font-size: 29px
 .form-field { display: flex; flex-direction: column; gap: 6px; }
 .form-field.full { grid-column: 1/-1; }
 .form-field label { color: #72756e; font-size: 9px; font-weight: 600; }
+.bill-edit-row { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px dashed #ece9e1; }
+.bill-edit-row-actions { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: flex-start; }
+.bill-edit-row-actions [data-remove-bill-row] { width: auto; align-self: flex-start; }
+[data-add-bill-row] { margin-top: 2px; }
 .form-control { width: 100%; border: 1px solid #e9e7e1; border-radius: 6px; background: white; color: var(--ink); font-size: 10px; padding: 9px 10px; }
 .date-entry-pair { position: relative; display: flex; align-items: center; min-width: 0; }
 .form-field .date-entry-pair, .table-toolbar:has(#reportMonth) .date-entry-pair { width: 100%; }
