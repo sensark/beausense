@@ -593,3 +593,75 @@ test('retail products require a positive retail price and can be edited in inven
   assert.equal(existing.stock, 4);
   assert.equal(existing.brand, 'Luxe');
 });
+
+test('item-specific discounts apply in bill creation, editing, details and receipts', () => {
+  const { context, forms, modalRoot, getLastPrintedHtml } = loadBillingHelpers();
+  const calc = context.calculateBillBreakup(
+    {
+      customer: 'Asha',
+      hair: '',
+      product: 'Serum (5 in stock)',
+      quantity: '1',
+      membership: 'No membership or package',
+      redeemPackage: 'No',
+      membershipDiscount: '0',
+      offer: 'No offer',
+      discount: '10',
+      discountType: 'Percent (%)',
+      taxPercent: '0',
+      paymentMode: 'UPI',
+      paid: '0',
+      date: '2026-11-28',
+      itemDiscountKey_0: 'Service:Haircut',
+      itemDiscount_0: '99',
+      itemDiscountType_0: 'Flat (₹)',
+      itemDiscountKey_1: 'Retail product:Serum',
+      itemDiscount_1: '20',
+      itemDiscountType_1: 'Percent (%)'
+    },
+    ['Haircut'],
+    []
+  );
+
+  // Haircut 499 - 99 = 400; Serum 350 - 20% (70) = 280; remaining = 680; 10% other discount = 68; total = 612
+  assert.equal(calc.error, '');
+  assert.equal(calc.subtotal, 849);
+  assert.equal(calc.itemDiscount, 169);
+  assert.equal(calc.otherDiscount, 68);
+  assert.equal(calc.discount, 237);
+  assert.equal(calc.total, 612);
+  assert.equal(calc.lineItems[0].discountAmount, 99);
+  assert.equal(calc.lineItems[1].discountAmount, 70);
+
+  const bill = {
+    id: 'B-ITEM-DISC', date: '2026-11-28', customer: 'Asha', staff: 'Sana',
+    services: ['Haircut'], lineItems: calc.lineItems,
+    products: [{ id: 'PR-1', name: 'Serum', quantity: 1, unitPrice: 350 }],
+    subtotal: calc.subtotal, itemDiscount: calc.itemDiscount, discount: calc.discount,
+    otherDiscount: calc.otherDiscount, total: calc.total, paid: 0, due: calc.total,
+    paymentMode: 'Credit', paymentHistory: [], refunds: []
+  };
+  context.state.bills.push(bill);
+
+  context.showBill('B-ITEM-DISC');
+  assert.match(modalRoot.innerHTML, /− ₹99 discount/);
+  assert.match(modalRoot.innerHTML, /Item discounts<\/strong><\/div><strong>− ₹169/);
+
+  context.printBill('B-ITEM-DISC');
+  assert.match(getLastPrintedHtml(), /− ₹70 discount/);
+  assert.match(getLastPrintedHtml(), /Item discounts<\/span><strong>− ₹169/);
+
+  context.openBillEditForm(bill);
+  forms[0][4]({
+    customer: 'Asha', date: '2026-11-28', dueDate: '', staff: 'Sana',
+    hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', redeemPackage: 'No', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', discountType: 'Flat (₹)', taxPercent: '0',
+    paymentMode: 'Credit', paid: '0', notes: '',
+    itemDiscountKey_0: 'Service:Haircut', itemDiscount_0: '50', itemDiscountType_0: 'Flat (₹)'
+  }, { services: ['Haircut'] });
+
+  assert.equal(bill.itemDiscount, 50);
+  assert.equal(bill.total, 449);
+  assert.equal(bill.lineItems[0].discountAmount, 50);
+});

@@ -343,6 +343,14 @@ h1 { margin-bottom: 5px; font-family: 'Playfair Display', serif; font-size: 29px
 .bill-edit-row-actions { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: flex-start; }
 .bill-edit-row-actions [data-remove-bill-row] { width: auto; align-self: flex-start; }
 [data-add-bill-row] { margin-top: 2px; }
+.bill-item-discounts { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid #ece9e1; border-radius: 10px; background: #fbfaf8; }
+.bill-item-discount-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bill-item-discount-label { display: flex; flex-direction: column; gap: 2px; min-width: 140px; }
+.bill-item-discount-label strong { font-size: 12px; color: var(--ink); }
+.bill-item-discount-label small { font-size: 11px; color: var(--muted); }
+.bill-item-discount-controls { display: flex; align-items: center; gap: 8px; }
+.bill-item-discount-controls input { width: 100px; }
+.bill-item-discount-controls select { width: 120px; }
 .form-control { width: 100%; border: 1px solid #e9e7e1; border-radius: 6px; background: white; color: var(--ink); font-size: 10px; padding: 9px 10px; }
 .date-entry-pair { position: relative; display: flex; align-items: center; min-width: 0; }
 .form-field .date-entry-pair, .table-toolbar:has(#reportMonth) .date-entry-pair { width: 100%; }
