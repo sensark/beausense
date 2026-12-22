@@ -42,3 +42,69 @@ test('billing resolves a stale appointment reference to its latest saved service
   assert.equal(context.resolveLatestAppointment(stale,[]),stale);
   assert.equal(context.resolveLatestAppointment(null,[updated]),null);
 });
+
+test('editing an appointment preserves an assigned employee missing from the team list', async()=>{
+  const forms=[];
+  const state={
+    customers:[{id:'C1',name:'Asha',phone:'123'}],
+    staff:[{name:'Another employee'}],
+    services:[{name:'Haircut',priceType:'Fixed',fixedPrice:100,medium:100}],
+    appointments:[{id:'A1',customer:'Asha',staff:'Former employee',service:'Haircut',services:['Haircut'],date:'2026-11-28',time:'10:00',duration:'60 min'}],
+    reminders:[]
+  };
+  const ctx=vm.createContext({
+    state, dateISO:()=> '2026-11-28', esc:String,
+    field:(label,name,type,options,value)=>name==='staff'?JSON.stringify({options,value}):'',
+    serviceChoices:()=>'',hairLengthField:()=>'',selectedServices:()=>['Haircut'],servicesNeedHairLength:()=>false,
+    currentCustomer:(name)=>state.customers.find((customer)=>customer.name===name),
+    modalForm:(...args)=>forms.push(args),
+    document:{querySelector:()=>({addEventListener:()=>{}}),querySelectorAll:()=>[]},
+    persistConfirmed:async()=>true,logActivity:()=>{},closeModal:()=>{},render:()=>{},showFormError:()=>{}
+  });
+  vm.runInContext(source.slice(start,source.indexOf('function roundCurrencyAmount(',start)),ctx);
+  ctx.openAppointmentForm({id:'A1',staff:'Stale employee'});
+  const staffField=JSON.parse(forms[0][2].replace('<div class="form-grid">','').match(/\{"options".*?\}/)[0]);
+  assert.deepEqual(staffField.options,['','Another employee','Former employee']);
+  assert.equal(staffField.value,'Former employee');
+  const button={};
+  await forms[0][4]({
+    customer:'Asha',staff:'Former employee',date:'2026-11-28',time:'10:00',duration:'60 min',hair:'',notes:''
+  },{querySelectorAll:()=>[],querySelector:()=>button});
+  assert.equal(state.appointments[0].staff,'Former employee');
+  assert.match(state.reminders[0].detail,/Former employee/);
+});
+
+test('new appointments require an explicit employee and retry failed saves without duplicates',async()=>{
+  const forms=[],errors=[];
+  let attempts=0,closed=0;
+  const state={customers:[{id:'C1',name:'Asha',phone:'123'}],staff:[{name:'Nisha'}],services:[{name:'Haircut',priceType:'Fixed',medium:100}],appointments:[],reminders:[]};
+  const ctx=vm.createContext({
+    state,dateISO:()=> '2026-11-28',esc:String,
+    field:(label,name,type,options,value)=>name==='staff'?JSON.stringify({options,value}):'',
+    serviceChoices:()=>'',hairLengthField:()=>'',selectedServices:()=>['Haircut'],servicesNeedHairLength:()=>false,
+    currentCustomer:(name)=>state.customers.find((customer)=>customer.name===name),
+    modalForm:(...args)=>forms.push(args),
+    document:{querySelector:()=>({addEventListener:()=>{}}),querySelectorAll:()=>[]},
+    persistConfirmed:async()=>++attempts>1,logActivity:()=>{},closeModal:()=>{closed++;},render:()=>{},showFormError:(message)=>errors.push(message)
+  });
+  vm.runInContext(source.slice(start,source.indexOf('function roundCurrencyAmount(',start)),ctx);
+  ctx.openAppointmentForm();
+  const staffField=JSON.parse(forms[0][2].replace('<div class="form-grid">','').match(/\{"options".*?\}/)[0]);
+  assert.equal(staffField.value,'');
+  const button={};
+  const form={querySelectorAll:()=>[],querySelector:()=>button};
+  const data={customer:'Asha',staff:'',date:'2026-11-28',time:'10:00',duration:'60 min',hair:'',notes:''};
+  await forms[0][4](data,form);
+  assert.equal(state.appointments.length,0);
+  assert.match(errors.at(-1),/Choose a beautician/);
+  data.staff='Nisha';
+  await forms[0][4](data,form);
+  assert.equal(state.appointments.length,1);
+  assert.equal(button.textContent,'Retry save');
+  forms[0][6]();
+  assert.equal(closed,0);
+  await forms[0][4]({},form);
+  assert.equal(state.appointments.length,1);
+  assert.equal(state.appointments[0].staff,'Nisha');
+  assert.equal(closed,1);
+});

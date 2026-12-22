@@ -450,6 +450,10 @@ const branchesSelect = database.prepare('SELECT * FROM studio_branches WHERE stu
 const branchRecordsSelect = database.prepare('SELECT collection, record_id, payload FROM branch_records WHERE studio_id = ? AND branch_id = ?');
 const centralCustomersSelect = database.prepare('SELECT payload FROM central_customers WHERE studio_id = ? ORDER BY record_id');
 
+function branchRecordId(collection, item, index) {
+  return String(collection === 'staff' ? item.id || item.name || item.email || index : item.id ?? item.email ?? item.name ?? index);
+}
+
 async function lockStudio(studioId) {
   await database.prepare('SELECT id FROM tenant_studios WHERE id = ? FOR UPDATE').get(studioId);
 }
@@ -472,7 +476,7 @@ async function ensureStudioBranches(studioId) {
       } else if (collection === 'settings') {
         await insert.run(studioId,id,'settings','settings',JSON.stringify(settings));
       } else {
-        for (const [index, item] of records.entries()) await insert.run(studioId,id,collection,String(item.id??item.email??item.name??index),JSON.stringify(item));
+        for (const [index, item] of records.entries()) await insert.run(studioId,id,collection,branchRecordId(collection,item,index),JSON.stringify(item));
       }
     }
     if (!legacy.settings) await insert.run(studioId,id,'settings','settings',JSON.stringify(settings));
@@ -574,7 +578,7 @@ async function saveBranchState(studioId, branchId, state, actor = null, { enqueu
       if(collectionModules[collection]&&!collectionEnabled(modules,collection))continue;
       for (const [index, item] of values.entries()) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) throw Object.assign(new Error(`Invalid record in ${collection}.`), { status: 400 });
-        const id = String(item.id ?? item.email ?? item.name ?? index);
+        const id = branchRecordId(collection,item,index);
         if(collection==='customers')await upsertCustomer.run(studioId,id,JSON.stringify(item));
         else await insertCollections.run(studioId, branchId, collection, id, JSON.stringify(item));
       }

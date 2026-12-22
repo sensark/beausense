@@ -17,6 +17,8 @@ function loadBillingHelpers() {
   const consumeEnd = source.indexOf('function openStockForm(', consumeStart);
   const productStart = source.indexOf('function openProductForm(');
   const productEnd = source.indexOf('function openStaffForm(', productStart);
+  const dateStart = source.indexOf('function parseDateEntry(');
+  const dateEnd = source.indexOf('function readDateEntry(', dateStart);
   assert.ok(start !== -1 && end !== -1, 'Expected billing calculation helpers in app.js');
   assert.ok(shareStart !== -1 && printStart !== -1 && printEnd !== -1, 'Expected bill sharing and printing in app.js');
   assert.ok(showStart !== -1 && showEnd !== -1, 'Expected showBill in app.js');
@@ -29,9 +31,10 @@ function loadBillingHelpers() {
   const forms = [];
   const downloadedFiles = [];
   const downloadLinks = [];
+  const canvasTexts = [];
   const canvasContext = {
     fillRect: () => {},
-    fillText: () => {},
+    fillText: (text) => { canvasTexts.push(String(text)); },
     measureText: (text) => ({ width: String(text).length * 12 }),
     beginPath: () => {},
     moveTo: () => {},
@@ -112,6 +115,8 @@ function loadBillingHelpers() {
     refreshSearchableSelect: () => {},
     getCelebrationOffer: () => null,
     modalForm: (...args) => forms.push(args),
+    resolveLatestAppointment: (appointment) => appointment,
+    persistConfirmed: async () => true,
     activeUser: { email: 'owner@example.test' },
     openPaymentForm: () => {},
     openRefundForm: () => {},
@@ -142,7 +147,9 @@ function loadBillingHelpers() {
 
   vm.createContext(context);
   const snippet = [
+    source.slice(dateStart, dateEnd),
     source.slice(start, end),
+    source.slice(end, showStart),
     source.slice(showStart, showEnd),
     source.slice(shareStart, printStart),
     source.slice(printStart, printEnd),
@@ -150,8 +157,225 @@ function loadBillingHelpers() {
     source.slice(productStart, productEnd)
   ].join('\n');
   vm.runInContext(snippet, context);
-  return { context, modalRoot, modalActions, forms, openedUrls, downloadedFiles, downloadLinks, getLastPrintedHtml: () => lastWrittenHtml };
+  return { context, modalRoot, modalActions, forms, openedUrls, downloadedFiles, downloadLinks, canvasTexts, getLastPrintedHtml: () => lastWrittenHtml };
 }
+
+function mountPreview(context, values, memberships = [], services = ['Haircut']) {
+  const breakup = { innerHTML: '' };
+  const itemDiscounts = { innerHTML: '', querySelectorAll: () => [] };
+  const listeners = {};
+  const membershipListeners = {};
+  const membership = {
+    get value() { return values.membership; },
+    addEventListener: (event, callback) => { membershipListeners[event] = callback; }
+  };
+  const discount = {
+    get value() { return values.membershipDiscount; },
+    set value(value) { values.membershipDiscount = value; }
+  };
+  const form = {
+    services,
+    values,
+    querySelector(selector) {
+      if (selector === '#billBreakup') return breakup;
+      if (selector === '#billItemDiscounts') return itemDiscounts;
+      if (selector === '.date-entry-text[name="date"]') return { value: values.date };
+      if (selector === '[name="membership"]') return membership;
+      if (selector === '[name="membershipDiscount"]') return discount;
+      return null;
+    },
+    addEventListener: (event, callback) => { listeners[event] = callback; }
+  };
+  context.FormData = class {
+    constructor(formElement) { this.values = formElement.values; }
+    entries() { return Object.entries(this.values)[Symbol.iterator](); }
+  };
+  context.mountBillFormPreview(form, memberships);
+  return {
+    breakup,
+    itemDiscounts,
+    update: () => listeners.input(),
+    changeMembership: () => { membershipListeners.change(); listeners.change(); }
+  };
+}
+
+test('bill preview shows the full stacked discount calculation', () => {
+  const { context } = loadBillingHelpers();
+  const member = { name: 'Glam', customer: 'Asha', type: 'Package', packageId: 'PK-1', remainingSessions: 2, sessionValue: 200 };
+  context.state.packageMasters.push({ id: 'PK-1', services: ['Haircut'] });
+  Object.assign(context.state.offers[0], { discountValue: 50, applicableServices: ['Haircut'] });
+  const values = {
+    customer: 'Asha', hair: 'Medium', product: 'No product', quantity: '1',
+    membership: 'Glam · Asha', redeemPackage: 'Yes', membershipDiscount: '10',
+    offer: 'Festive 10%', discount: '10', discountType: 'Percent (%)',
+    taxPercent: '18', paymentMode: 'Credit', paid: '0', date: '28 11 2026',
+    itemDiscountKey_0: 'Service:Haircut', itemDiscount_0: '99', itemDiscountType_0: 'Flat (₹)'
+  };
+  const preview = mountPreview(context, values, [member], ['Haircut', 'Hair Spa']);
+  for (const [label, amount] of [
+    ['Item discounts', '99'], ['Package adjustment', '200'], ['Membership discount \\(10%\\)', '105'],
+    ['Offer · Festive 10%', '90'], ['Other discount \\(10%\\)', '85\\.5'], ['Total discounts', '579\\.5']
+  ]) {
+    assert.match(preview.breakup.innerHTML, new RegExp(`${label}</span><strong>− ₹${amount}</strong>`));
+  }
+  assert.match(preview.breakup.innerHTML, /GST \/ tax \(18%\)<\/span><strong>₹138\.51/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹908/);
+  const calc = context.calculateBillBreakup({ ...values, date: '2026-11-28' }, ['Haircut', 'Hair Spa'], [member]);
+  assert.equal(calc.error, '');
+  assert.equal(calc.discount, 579.5);
+  assert.equal(calc.total, 908);
+});
+
+test('preview shows item and flat offer discounts without discounting ineligible services', () => {
+  const { context } = loadBillingHelpers();
+  context.state.services[1].discountAllowed = false;
+  Object.assign(context.state.offers[0], { discountType: 'Flat amount', discountValue: 50 });
+  const values = {
+    customer: 'Asha', hair: 'Medium', product: 'Serum (5 in stock)', quantity: '2',
+    membership: 'No membership or package', membershipDiscount: '0', offer: 'Festive 10%',
+    discount: '10', discountType: 'Percent (%)', taxPercent: '0', paymentMode: 'Credit', paid: '0', date: '28 11 2026',
+    itemDiscountKey_0: 'Service:Haircut', itemDiscount_0: '10', itemDiscountType_0: 'Percent (%)',
+    itemDiscountKey_2: 'Retail product:Serum', itemDiscount_2: '25', itemDiscountType_2: 'Flat (₹)'
+  };
+  const preview = mountPreview(context, values, [], ['Haircut', 'Hair Spa']);
+  assert.match(preview.itemDiscounts.innerHTML, /Hair Spa[\s\S]*Discounts not allowed/);
+  assert.match(preview.breakup.innerHTML, /Item discounts<\/span><strong>− ₹74\.9/);
+  assert.match(preview.breakup.innerHTML, /Offer · Festive 10%<\/span><strong>− ₹50/);
+  assert.match(preview.breakup.innerHTML, /Other discount \(10%\)<\/span><strong>− ₹107\.41/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹1,816/);
+  values.itemDiscountKey_1 = 'Service:Hair Spa';
+  values.itemDiscount_1 = '10';
+  values.itemDiscountType_1 = 'Percent (%)';
+  preview.update();
+  assert.match(preview.breakup.innerHTML, /Discounts are not allowed for Hair Spa/);
+});
+
+test('bill discount validation rejects invalid percentages and ineligible memberships or packages', () => {
+  const { context } = loadBillingHelpers();
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', membershipDiscount: '0', offer: 'No offer',
+    discount: '101', discountType: 'Percent (%)', taxPercent: '0', paymentMode: 'Credit', paid: '0', date: '2026-11-28'
+  };
+  assert.match(context.calculateBillBreakup(values, ['Haircut'], []).error, /valid other discount/);
+  values.discount = '0';
+  values.itemDiscountKey_0 = 'Service:Haircut';
+  values.itemDiscount_0 = 'invalid';
+  assert.match(context.calculateBillBreakup(values, ['Haircut'], []).error, /valid item discount/);
+  delete values.itemDiscountKey_0;
+  const member = { name: 'Gold', customer: 'Bela', expiry: '2026-11-01' };
+  values.membership = 'Gold · Bela';
+  assert.match(context.calculateBillBreakup(values, ['Haircut'], [member]).error, /another customer/);
+  values.customer = 'Bela';
+  assert.match(context.calculateBillBreakup(values, ['Haircut'], [member]).error, /not active on the bill date/);
+  const pkg = { name: 'Glam', customer: 'Bela', type: 'Package', remainingSessions: 1, sessionValue: 100 };
+  values.membership = 'Glam · Bela';
+  values.redeemPackage = 'Yes';
+  const calc = context.calculateBillBreakup(values, ['Haircut'], [pkg]);
+  assert.match(calc.error, /no longer has a service definition/);
+  assert.equal(calc.packageAdjustment, 0);
+});
+
+test('bill form accepts fractional discount and payment values', () => {
+  const source = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const { context } = loadBillingHelpers();
+  context.dateEntryMarkup = () => '<input type="text">';
+  vm.runInContext(source.slice(source.indexOf('function field('), source.indexOf('function formatDateEntry(')), context);
+  const markup = context.billFormContent({
+    customerNames: ['Asha'], availableServices: [], staffNames: ['Sana'],
+    productChoices: ['No product'], membershipChoices: ['No membership or package'], offerChoices: ['No offer']
+  });
+  for (const name of ['membershipDiscount', 'discount', 'taxPercent', 'paid', 'cashSplit', 'upiSplit', 'cardSplit', 'bankSplit']) {
+    assert.match(markup, new RegExp(`name="${name}" type="number" step="any"`));
+  }
+  assert.doesNotMatch(markup, /name="quantity" type="number" step="any"/);
+});
+
+test('bill preview applies dated offers using the displayed bill date', () => {
+  const { context } = loadBillingHelpers();
+  Object.assign(context.state.offers[0], { startDate: '2026-11-01', expiry: '2026-11-30' });
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', membershipDiscount: '0',
+    offer: 'Festive 10%', discount: '0', discountType: 'Flat (₹)',
+    taxPercent: '0', paymentMode: 'Credit', paid: '0', date: '28 11 2026'
+  };
+  const preview = mountPreview(context, values);
+  assert.match(preview.breakup.innerHTML, /Offer · Festive 10%<\/span><strong>− ₹49\.9/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹449/);
+  assert.doesNotMatch(preview.breakup.innerHTML, /not active/);
+  const saved = context.calculateBillBreakup({ ...values, date: '2026-11-28' }, ['Haircut'], []);
+  assert.equal(saved.offerAmount, 49.9);
+  assert.equal(saved.total, 449);
+
+  values.date = '01 12 2026';
+  preview.update();
+  assert.match(preview.breakup.innerHTML, /not active on the bill date/);
+  values.date = '31 11 2026';
+  preview.update();
+  assert.match(preview.breakup.innerHTML, /Enter a valid bill date/);
+});
+
+test('selecting a membership fills its discount and allows manual overrides', () => {
+  const { context } = loadBillingHelpers();
+  const memberships = [{ name: 'Gold', customer: 'Asha', discountPercent: 15 }];
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', discountType: 'Flat (₹)',
+    taxPercent: '0', paymentMode: 'Credit', paid: '0', date: '28 11 2026'
+  };
+  const preview = mountPreview(context, values, memberships);
+  values.membership = 'Gold · Asha';
+  preview.changeMembership();
+  assert.equal(values.membershipDiscount, '15');
+  assert.match(preview.breakup.innerHTML, /Membership discount \(15%\)<\/span><strong>− ₹74\.85/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹424/);
+
+  values.membershipDiscount = '0';
+  preview.update();
+  assert.doesNotMatch(preview.breakup.innerHTML, /Membership discount \(15%\)/);
+  values.membership = 'No membership or package';
+  preview.changeMembership();
+  assert.equal(values.membershipDiscount, '0');
+});
+
+test('creating a bill saves the calculated membership and manual discounts', async () => {
+  const { context, forms } = loadBillingHelpers();
+  context.state.memberships.push({ name: 'Gold', customer: 'Asha', discountPercent: 15, status: 'Active' });
+  context.openBillForm();
+  const submitButton = {};
+  const form = {
+    services: ['Haircut'],
+    querySelector: () => submitButton,
+    querySelectorAll: () => []
+  };
+  await forms[0][4]({
+    customer: 'Asha', date: '2026-11-28', dueDate: '', staff: 'Sana',
+    hair: '', product: 'No product', quantity: '1',
+    membership: 'Gold · Asha', membershipDiscount: '15',
+    offer: 'No offer', discount: '20', discountType: 'Flat (₹)',
+    taxPercent: '0', paymentMode: 'Credit', paid: '0'
+  }, form);
+  const bill = context.state.bills[0];
+  assert.equal(bill.membershipDiscount, 74.85);
+  assert.equal(bill.otherDiscount, 20);
+  assert.equal(bill.discount, 94.85);
+  assert.equal(bill.total, 404);
+  assert.equal(bill.due, 404);
+});
+
+test('billing an appointment preserves its assigned employee even if absent from the team list', () => {
+  const { context } = loadBillingHelpers();
+  const fields = [];
+  context.field = (label, name, type, options, value) => {
+    if (name === 'staff') fields.push({ options, value });
+    return '';
+  };
+  context.openBillForm({ staff: 'Former employee', services: ['Haircut'] });
+  assert.ok(fields[0].options.includes('Former employee'));
+  assert.equal(fields[0].value, 'Former employee');
+});
 
 test('calculateBillBreakup floors total to earlier full number and records roundOff adjustment', () => {
   const { context } = loadBillingHelpers();
@@ -570,6 +794,31 @@ test('bill sharing includes the PDF and thank-you message, with a WhatsApp fallb
   await context.shareBill(bill);
   assert.equal(nativeShares[0].files[0].type,'application/pdf');
   assert.match(nativeShares[0].text,/look forward to welcoming you again/);
+});
+
+test('printed and PDF bills omit the employee while retaining other bill details', () => {
+  const { context, canvasTexts, getLastPrintedHtml } = loadBillingHelpers();
+  const bill = {
+    id: 'B-PRINT', date: '2026-11-28', customer: 'Asha', staff: 'Employee Nisha',
+    service: 'Haircut', lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    subtotal: 499, total: 499, paid: 0, due: 499, paymentMode: 'Credit'
+  };
+  context.state.bills.push(bill);
+
+  for (const format of ['a4', 'thermal']) {
+    context.printBill(bill.id, format);
+    const printed = getLastPrintedHtml();
+    assert.doesNotMatch(printed, /Employee Nisha|Beautician/);
+    assert.match(printed, /Asha/);
+    assert.match(printed, /Haircut/);
+    assert.match(printed, /₹499/);
+  }
+  context.billPdfFile(bill);
+  assert.ok(canvasTexts.includes('Client: Asha'));
+  assert.ok(canvasTexts.includes('Haircut × 1'));
+  assert.ok(canvasTexts.includes('₹499'));
+  assert.equal(canvasTexts.some((text) => /Employee Nisha|Beautician/.test(text)), false);
+  assert.equal(bill.staff, 'Employee Nisha');
 });
 
 test('retail products require a positive retail price and can be edited in inventory', () => {

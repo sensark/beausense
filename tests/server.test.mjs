@@ -129,7 +129,8 @@ test('server sets up owner, protects studio data, persists records and logs out'
     const commonCustomer = { id: 'C-SHARED', name: 'Shared Client', phone: '1234567890' };
     const mainState = {
       customers: [commonCustomer],
-      appointments: [{ id: 'APT-MAIN', customer: commonCustomer.name, date: `${month}-10`, status: 'Booked' }],
+      appointments: [{ id: 'APT-MAIN', customer: commonCustomer.name, staff: 'Nisha', date: `${month}-10`, status: 'Booked' }],
+      staff: [{ name: 'Nisha', email: '' }, { name: 'Sana', email: '' }, { id: 'EMP-3', name: 'Leela', email: '' }],
       services: [{ id: 'S-1', name: 'Cut', category: 'Hair', medium: 120, active: true }],
       products: [{
         id: 'P-1', name: 'Hair oil', stock: 10, minimum: 1, cost: 8,
@@ -156,6 +157,7 @@ test('server sets up owner, protects studio data, persists records and logs out'
     assert.equal(destinationLoaded.services[0].id, 'S-1');
     const mainLoaded = (await (await request('/api/state?branchId=main')).json()).state;
     assert.deepEqual(mainLoaded.appointments, mainState.appointments);
+    assert.deepEqual(mainLoaded.staff.map((member)=>member.name).sort(), ['Leela','Nisha','Sana']);
     assert.equal(mainLoaded.products[0].stock, 10);
 
     assert.equal((await request('/api/branches/pricing', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'branch-specific' }) })).status, 200);

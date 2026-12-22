@@ -199,7 +199,7 @@ function persist(message) {
       for(const [collection,nextRecords] of Object.entries(snapshot)){
         if(collection==='activity'||collection==='settings'||!Array.isArray(nextRecords))continue;
         const previousRecords=Array.isArray(lastPersistedState[collection])?lastPersistedState[collection]:[];
-        const identity=(record,index)=>String(record.id??record.employeeId??record.email??record.name??index);
+        const identity=(record,index)=>String(collection==='staff'?(record.id||record.name||index):(record.id??record.employeeId??record.email??record.name??index));
         const previous=new Map(previousRecords.map((record,index)=>[identity(record,index),record]));
         const next=new Map(nextRecords.map((record,index)=>[identity(record,index),record]));
         for(const [id,record] of next){
@@ -2062,9 +2062,9 @@ function runAction(action) {
   else if (action === 'save-segment') openSaveSegmentForm();
   else if (action === 'closing') openClosingForm();
 }
-function field(label, name, type = 'text', options = null, value = '', required = false, hint = '') {
+function field(label, name, type = 'text', options = null, value = '', required = false, hint = '', step = '') {
   const id=`form-${name}`;
-  const control = options ? `<select id="${esc(id)}" class="form-control" name="${name}" ${required ? 'required' : ''}>${options.map((option) => `<option value="${esc(option)}" ${value === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>` : type === 'textarea' ? `<textarea id="${esc(id)}" class="form-control" name="${name}" ${required ? 'required' : ''}>${esc(value)}</textarea>` : type === 'date' ? dateEntryMarkup(id,name,value,'form-control',required,label) : `<input id="${esc(id)}" class="form-control" name="${name}" type="${type}" value="${esc(value)}" ${required ? 'required' : ''}>`;
+  const control = options ? `<select id="${esc(id)}" class="form-control" name="${name}" ${required ? 'required' : ''}>${options.map((option) => `<option value="${esc(option)}" ${value === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>` : type === 'textarea' ? `<textarea id="${esc(id)}" class="form-control" name="${name}" ${required ? 'required' : ''}>${esc(value)}</textarea>` : type === 'date' ? dateEntryMarkup(id,name,value,'form-control',required,label) : `<input id="${esc(id)}" class="form-control" name="${name}" type="${type}" ${step ? `step="${esc(step)}" ` : ''}value="${esc(value)}" ${required ? 'required' : ''}>`;
   return `<div class="form-field"><label for="${esc(id)}">${label}${required ? ' <span style="color:#be7666">*</span>' : ''}</label>${control}${hint ? `<span class="form-hint">${hint}</span>` : ''}</div>`;
 }
 function formatDateEntry(isoDate) {
@@ -2313,16 +2313,50 @@ function resolveLatestAppointment(appointment, appointments) {
   if(!appointment?.id)return appointment;
   return appointments.find((item)=>item.id===appointment.id)||appointment;
 }
+function confirmedModalSave(onSuccess) {
+  let pending=false, saving=false;
+  return {
+    get pending() { return pending; },
+    async save(form, message) {
+      if(saving)return;
+      pending=true;
+      saving=true;
+      form.querySelectorAll('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button').forEach((control)=>{control.disabled=true;});
+      const submit=form.querySelector('[type="submit"]');
+      submit.disabled=true;
+      const saved=await persistConfirmed(message);
+      saving=false;
+      if(!saved){
+        submit.disabled=false;
+        submit.textContent='Retry save';
+        showFormError('Changes were not confirmed saved. Retry saving before closing this form.');
+        return;
+      }
+      pending=false;
+      onSuccess();
+    },
+    close() {
+      if(pending){showFormError('Changes were not confirmed saved. Retry saving before closing this form.');return;}
+      closeModal();
+    }
+  };
+}
 function openAppointmentForm(appointment = null) {
+  appointment=resolveLatestAppointment(appointment,state.appointments);
   const customerOptions = ['Select a client', 'Walk-in client', ...state.customers.map((c) => c.name)];
   const chosenServices = appointment?.services || (appointment?.service ? appointment.service.split(' · ') : []);
   const isWalkIn = appointment?.customerId === 'Walk-in';
-  const body = `<div class="form-grid">${field('Client','customer',null,customerOptions,appointment?.customer || 'Select a client',true)}<div class="form-field" data-walkin-field hidden><label>Walk-in name</label><input class="form-control" name="walkInName" value="${isWalkIn ? esc(appointment.customer) : ''}"></div><div class="form-field" data-walkin-field hidden><label>Walk-in mobile</label><input class="form-control" name="walkInPhone" type="tel" value="${isWalkIn ? esc(appointment.phone || '') : ''}"></div>${field('Visit date','date','date',null,appointment?.date || dateISO(),true)}${field('Time','time','time',null,appointment?.time || '10:00',true)}<div class="form-field full" data-appointment-services>${serviceChoices(state.services.filter((service)=>service.active!==false||chosenServices.includes(service.name)),chosenServices,'appointment')}</div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,state.staff.map((s) => s.name),appointment?.staff || state.staff[0]?.name,true)}${field('Expected duration','duration','text',null,appointment?.duration || '60 min')}${field('Notes','notes','textarea',null,appointment?.notes || '')}</div>`;
-  modalForm(appointment ? 'Update appointment' : 'Book a little time', 'Add a visit to the studio diary. Multiple services can be included.', body, appointment ? 'Save appointment' : 'Add appointment', (data, form) => {
+  const staffNames=['',...new Set([...state.staff.map((s)=>s.name),appointment?.staff].filter(Boolean))];
+  const saveState=confirmedModalSave(()=>{closeModal();activePage='appointments';activeDate=savedDate;render();});
+  let savedDate='';
+  const body = `<div class="form-grid">${field('Client','customer',null,customerOptions,appointment?.customer || 'Select a client',true)}<div class="form-field" data-walkin-field hidden><label>Walk-in name</label><input class="form-control" name="walkInName" value="${isWalkIn ? esc(appointment.customer) : ''}"></div><div class="form-field" data-walkin-field hidden><label>Walk-in mobile</label><input class="form-control" name="walkInPhone" type="tel" value="${isWalkIn ? esc(appointment.phone || '') : ''}"></div>${field('Visit date','date','date',null,appointment?.date || dateISO(),true)}${field('Time','time','time',null,appointment?.time || '10:00',true)}<div class="form-field full" data-appointment-services>${serviceChoices(state.services.filter((service)=>service.active!==false||chosenServices.includes(service.name)),chosenServices,'appointment')}</div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,staffNames,appointment?.staff || '',true)}${field('Expected duration','duration','text',null,appointment?.duration || '60 min')}${field('Notes','notes','textarea',null,appointment?.notes || '')}</div>`;
+  modalForm(appointment ? 'Update appointment' : 'Book a little time', 'Add a visit to the studio diary. Multiple services can be included.', body, appointment ? 'Save appointment' : 'Add appointment', async (data, form) => {
+    if(saveState.pending){await saveState.save(form,appointment?'Appointment updated':'Appointment added to the diary');return;}
     const selected = selectedServices(form);
     if (!selected.length) return showFormError('Choose at least one service.');
     if(servicesNeedHairLength(selected)&&!data.hair)return showFormError('Choose a hair length for services priced by hair length.');
     if(data.customer==='Select a client')return showFormError('Choose an existing client or select Walk-in client.');
+    if(!data.staff)return showFormError('Choose a beautician for this appointment.');
     const check=appointmentConflicts(data,state.appointments,appointment?.id);
     if(check.error)return showFormError(check.error);
     if(check.conflicts.length||check.unknown.length) {
@@ -2347,8 +2381,9 @@ function openAppointmentForm(appointment = null) {
     state.reminders=state.reminders.filter((item)=>!(item.type==='Appointment'&&item.appointmentId===next.id));
     state.reminders.push({id:`RM-${next.id}`,appointmentId:next.id,type:'Appointment',customer:next.customer,detail:`${next.service} · ${next.time} · ${next.staff}`,date:next.date,status:'Upcoming'});
     logActivity(`${appointment?'Updated':'Booked'} ${next.customer} for ${next.service}`);
-    if (persist(appointment ? 'Appointment updated' : 'Appointment added to the diary')) { closeModal(); activePage='appointments'; activeDate=data.date; render(); }
-  });
+    savedDate=data.date;
+    await saveState.save(form,appointment?'Appointment updated':'Appointment added to the diary');
+  },false,saveState.close);
   const clientSelect = document.querySelector('#activeForm [name="customer"]');
   const walkInFields = [...document.querySelectorAll('#activeForm [data-walkin-field]')];
   const updateWalkInFields = () => walkInFields.forEach((container) => {
@@ -2416,12 +2451,13 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
   for (const item of lineItems) {
     const entry = itemDiscountMap.get(billItemKey(item.type, item.name)) || itemDiscountMap.get(item.name);
     const lineGross = roundCurrencyAmount(item.quantity * item.unitPrice);
-    const discountInput = Number(entry?.value || 0);
+    const discountInput = Number(entry?.value ?? 0);
     const discountType = entry?.type === 'Percent (%)' ? 'Percent (%)' : 'Flat (₹)';
     if (!error && (!Number.isFinite(discountInput) || discountInput < 0 || (discountType === 'Percent (%)' && discountInput > 100))) {
       error = `Enter a valid item discount for ${item.name}.`;
     }
-    const discountAmount = discountInput > 0
+    if (!error && item.discountAllowed === false && discountInput > 0) error = `Discounts are not allowed for ${item.name}.`;
+    const discountAmount = item.discountAllowed !== false && discountInput > 0
       ? roundCurrencyAmount(discountType === 'Percent (%)' ? Math.min(lineGross, lineGross * Math.min(100, discountInput) / 100) : Math.min(lineGross, Math.max(0, discountInput)))
       : 0;
     item.discountInput = discountInput;
@@ -2430,18 +2466,21 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
     itemDiscount = roundCurrencyAmount(itemDiscount + discountAmount);
   }
   const subtotal = roundCurrencyAmount(lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0));
-  const member = memberships.find((item) => (data.membership || '').startsWith(`${item.name} · ${item.customer}`));
+  const member = memberships.find((item) => data.membership === `${item.name} · ${item.customer}`);
+  if (!error && member && member.customer !== data.customer) error = 'The selected membership or package belongs to another customer.';
+  if (!error && member && data.date && ((member.issueDate && data.date < member.issueDate) || (member.purchaseDate && data.date < member.purchaseDate) || (member.expiry && data.date > member.expiry))) error = 'This membership or package is not active on the bill date.';
   const offer = state.offers.find((item) => item.name === data.offer);
   const packageRedeemed = data.redeemPackage === 'Yes' && member?.type === 'Package';
   if (!error && data.redeemPackage === 'Yes' && member?.type !== 'Package') error = 'Choose an active package before redeeming a session.';
   const keepingExistingSession = Boolean(packageRedeemed && existingRedemptionMemberId && String(member?.id || '') === String(existingRedemptionMemberId));
   if (!error && packageRedeemed && !keepingExistingSession && Number(member.remainingSessions ?? 0) <= 0) error = 'This package has no remaining sessions.';
   const packageMaster = packageRedeemed ? state.packageMasters.find((item) => item.id === member.packageId) : null;
+  if (!error && packageRedeemed && !packageMaster) error = 'The selected package no longer has a service definition.';
   if (!error && packageRedeemed && packageMaster && !services.some((name) => packageMaster.services.includes(name))) error = 'The selected service is not included in this package.';
   const includedService = packageMaster?.services.find((name) => services.includes(name)) || '';
   const includedLine = lineItems.find((item) => item.name === includedService);
-  const packageAdjustment = roundCurrencyAmount(packageRedeemed ? Math.min(Math.max(0, (includedLine ? includedLine.quantity * includedLine.unitPrice - Number(includedLine.discountAmount || 0) : Infinity)), Number(member.sessionValue || includedLine?.unitPrice || 0)) : 0);
-  const membershipRate = Number(data.membershipDiscount || member?.discountPercent || 0);
+  const packageAdjustment = roundCurrencyAmount(packageRedeemed && includedLine ? Math.min(Math.max(0, includedLine.quantity * includedLine.unitPrice - Number(includedLine.discountAmount || 0)), Number(member.sessionValue || includedLine.unitPrice || 0)) : 0);
+  const membershipRate = Number(data.membershipDiscount ?? member?.discountPercent ?? 0);
   const discountableSubtotal = lineItems.filter((item) => item.discountAllowed !== false).reduce((sum, item) => sum + Math.max(0, item.quantity * item.unitPrice - Number(item.discountAmount || 0)), 0);
   const packageDiscountableReduction = includedLine?.discountAllowed !== false ? Math.min(discountableSubtotal, packageAdjustment) : 0;
   const baseAfterPackage = Math.max(0, discountableSubtotal - packageDiscountableReduction);
@@ -2464,14 +2503,18 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
         } else {
           const eligibleGross = eligibleOfferLines.reduce((sum, item) => sum + Math.max(0, item.quantity * item.unitPrice - Number(item.discountAmount || 0)), 0);
           const packageReduction = packageRedeemed && includedService && eligibleOfferLines.some((item) => item.name === includedService) ? Math.min(eligibleGross, packageAdjustment) : 0;
-          const offerBase = Math.max(0, eligibleGross - packageReduction - membershipAmount * (eligibleGross / Math.max(1, baseAfterPackage)));
+          const eligibleAfterPackage = Math.max(0, eligibleGross - packageReduction);
+          const offerBase = Math.max(0, eligibleAfterPackage - (baseAfterPackage > 0 ? membershipAmount * eligibleAfterPackage / baseAfterPackage : 0));
           const configuredValue = Number(offer.discountValue ?? ((offer.benefit || '').match(/(\d+(?:\.\d+)?)/)?.[1] || 0));
+          if (!error && (!Number.isFinite(configuredValue) || configuredValue < 0 || (offer.discountType !== 'Flat amount' && configuredValue > 100))) error = 'The selected offer has an invalid discount value.';
           offerAmount = roundCurrencyAmount(offer.discountType === 'Flat amount' ? Math.min(configuredValue, offerBase) : offerBase * Math.min(100, configuredValue) / 100);
         }
       }
     }
   }
-  let otherDiscount = Number(data.discount || 0);
+  const otherDiscountInput = Number(data.discount || 0);
+  if (!error && (!Number.isFinite(otherDiscountInput) || otherDiscountInput < 0 || (data.discountType === 'Percent (%)' && otherDiscountInput > 100))) error = 'Enter a valid other discount; percentages must be between 0 and 100.';
+  let otherDiscount = Number.isFinite(otherDiscountInput) && otherDiscountInput >= 0 ? otherDiscountInput : 0;
   const remainingDiscountBase = Math.max(0, baseAfterPackage - membershipAmount - offerAmount);
   if (data.discountType === 'Percent (%)') otherDiscount = roundCurrencyAmount(remainingDiscountBase * otherDiscount / 100);
   else otherDiscount = roundCurrencyAmount(Math.min(otherDiscount, remainingDiscountBase));
@@ -2520,7 +2563,7 @@ function billFormContent({
   cashSplit = '0', upiSplit = '0', cardSplit = '0', bankSplit = '0',
   dueDate = '', date = '', notes = ''
 }) {
-  return `<div class="form-grid">${field('Client','customer',null,customerNames,customer,true)}${serviceChoices(availableServices,preselectedServices,'cards')}<div class="form-field full"><span class="form-hint">Service rates and retail product prices are used for this bill. Add a service or a retail product.</span></div>${hairLengthField(hair)}${field('Beautician','staff',null,staffNames,staff)}${field('Retail product','product',null,productChoices,product)}${field('Product quantity','quantity','number',null,String(quantity))}<div class="form-field full" id="billItemDiscounts"></div>${field('Membership / package','membership',null,membershipChoices,membership)}${field('Redeem one package session?','redeemPackage',null,['No','Yes'],redeemPackage)}${field('Membership discount (%)','membershipDiscount','number',null,String(membershipDiscount))}${field('Offer','offer',null,offerChoices,offer)}${field('Other discount','discount','number',null,String(discount))}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],discountType)}${field('GST / tax (%)','taxPercent','number',null,String(taxPercent))}${field('Payment mode','paymentMode',null,['Cash','UPI','Debit Card','Bank Transfer','Credit','Multiple'],paymentMode)}${field('Amount received (₹)','paid','number',null,String(paid))}${field('Cash split (₹)','cashSplit','number',null,String(cashSplit))}${field('UPI split (₹)','upiSplit','number',null,String(upiSplit))}${field('Card split (₹)','cardSplit','number',null,String(cardSplit))}${field('Bank transfer split (₹)','bankSplit','number',null,String(bankSplit))}${field('Due date','dueDate','date',null,dueDate)}${field('Bill date','date','date',null,date,true)}${field('Note','notes','textarea',null,notes)}<div class="form-field full"><span class="form-hint">Unpaid balances are recorded as customer credit. Multiple mode adds cash, UPI, card and bank transfer splits.</span></div></div><section class="bill-breakup" id="billBreakup" aria-live="polite"></section>`;
+  return `<div class="form-grid">${field('Client','customer',null,customerNames,customer,true)}${serviceChoices(availableServices,preselectedServices,'cards')}<div class="form-field full"><span class="form-hint">Service rates and retail product prices are used for this bill. Add a service or a retail product.</span></div>${hairLengthField(hair)}${field('Beautician','staff',null,staffNames,staff)}${field('Retail product','product',null,productChoices,product)}${field('Product quantity','quantity','number',null,String(quantity))}<div class="form-field full" id="billItemDiscounts"></div>${field('Membership / package','membership',null,membershipChoices,membership)}${field('Redeem one package session?','redeemPackage',null,['No','Yes'],redeemPackage)}${field('Membership discount (%)','membershipDiscount','number',null,String(membershipDiscount),false,'','any')}${field('Offer','offer',null,offerChoices,offer)}${field('Other discount','discount','number',null,String(discount),false,'','any')}${field('Other discount type','discountType',null,['Flat (₹)','Percent (%)'],discountType)}${field('GST / tax (%)','taxPercent','number',null,String(taxPercent),false,'','any')}${field('Payment mode','paymentMode',null,['Cash','UPI','Debit Card','Bank Transfer','Credit','Multiple'],paymentMode)}${field('Amount received (₹)','paid','number',null,String(paid),false,'','any')}${field('Cash split (₹)','cashSplit','number',null,String(cashSplit),false,'','any')}${field('UPI split (₹)','upiSplit','number',null,String(upiSplit),false,'','any')}${field('Card split (₹)','cardSplit','number',null,String(cardSplit),false,'','any')}${field('Bank transfer split (₹)','bankSplit','number',null,String(bankSplit),false,'','any')}${field('Due date','dueDate','date',null,dueDate)}${field('Bill date','date','date',null,date,true)}${field('Note','notes','textarea',null,notes)}<div class="form-field full"><span class="form-hint">Unpaid balances are recorded as customer credit. Multiple mode adds cash, UPI, card and bank transfer splits.</span></div></div><section class="bill-breakup" id="billBreakup" aria-live="polite"></section>`;
 }
 function mountBillFormPreview(billForm, memberships, options = {}) {
   if(!billForm)return;
@@ -2548,7 +2591,7 @@ function mountBillFormPreview(billForm, memberships, options = {}) {
       const key=billItemKey(item.type,item.name);
       const saved=itemDiscountState.get(key)||{value:0,type:'Flat (₹)'};
       const gross=roundCurrencyAmount(item.quantity*item.unitPrice);
-      return `<div class="bill-item-discount-row" data-item-discount-key="${esc(key)}"><input type="hidden" name="itemDiscountKey_${index}" value="${esc(key)}"><div class="bill-item-discount-label"><strong>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''}</strong><small>${esc(item.type)} · ${currency(gross)}</small></div><div class="bill-item-discount-controls"><input class="form-control" type="number" min="0" step="any" name="itemDiscount_${index}" data-item-discount-value value="${esc(String(saved.value||0))}" aria-label="Discount for ${esc(item.name)}"><select class="form-control" name="itemDiscountType_${index}" data-item-discount-type aria-label="Discount type for ${esc(item.name)}"><option value="Flat (₹)" ${saved.type==='Flat (₹)'?'selected':''}>Flat (₹)</option><option value="Percent (%)" ${saved.type==='Percent (%)'?'selected':''}>Percent (%)</option></select></div></div>`;
+      return `<div class="bill-item-discount-row" data-item-discount-key="${esc(key)}"><input type="hidden" name="itemDiscountKey_${index}" value="${esc(key)}"><div class="bill-item-discount-label"><strong>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''}</strong><small>${esc(item.type)} · ${currency(gross)}${item.discountAllowed===false?' · Discounts not allowed':''}</small></div><div class="bill-item-discount-controls"><input class="form-control" type="number" min="0" step="any" name="itemDiscount_${index}" data-item-discount-value value="${esc(String(saved.value||0))}" aria-label="Discount for ${esc(item.name)}"><select class="form-control" name="itemDiscountType_${index}" data-item-discount-type aria-label="Discount type for ${esc(item.name)}"><option value="Flat (₹)" ${saved.type==='Flat (₹)'?'selected':''}>Flat (₹)</option><option value="Percent (%)" ${saved.type==='Percent (%)'?'selected':''}>Percent (%)</option></select></div></div>`;
     }).join('');
     itemDiscountsEl.innerHTML=`<div class="bill-item-discounts"><div class="section-label" style="margin-top:0">Item-specific discounts</div>${rows}</div>`;
   };
@@ -2570,11 +2613,16 @@ function mountBillFormPreview(billForm, memberships, options = {}) {
     if(!breakupEl)return;
     syncItemDiscountInputs();
     const baseData=Object.fromEntries(new FormData(billForm).entries());
+    const billDateInput=billForm.querySelector('.date-entry-text[name="date"]');
+    const billDate=billDateInput ? parseDateEntry(billDateInput.value) : baseData.date;
+    if(billDateInput)baseData.date=billDate||'';
     const services=selectedServices(billForm);
     const previewCalc=calculateBillBreakup(baseData,services,memberships,calcOptions);
     renderItemDiscountInputs(previewCalc);
     const data=Object.fromEntries(new FormData(billForm).entries());
+    if(billDateInput)data.date=billDate||'';
     const calc=calculateBillBreakup(data,services,memberships,calcOptions);
+    if(billDateInput&&!billDate)calc.error='Enter a valid bill date.';
     const itemsHtml=calc.lineItems.map((item)=>`<div class="bill-breakup-row"><span>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''} <small>(${esc(item.type)}${item.discountAmount>0?` · − ${currency(item.discountAmount)} item discount`:''})</small></span><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('');
     const discountRows=[];
     if(calc.itemDiscount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Item discounts</span><strong>− ${currency(calc.itemDiscount)}</strong></div>`);
@@ -2593,6 +2641,12 @@ function mountBillFormPreview(billForm, memberships, options = {}) {
     applyCelebrationOfferForCustomer();
     billForm.querySelector('[name="customer"]')?.addEventListener('change',applyCelebrationOfferForCustomer);
   }
+  const membershipSelect=billForm.querySelector('[name="membership"]');
+  const membershipDiscountInput=billForm.querySelector('[name="membershipDiscount"]');
+  membershipSelect?.addEventListener('change',()=>{
+    const member=memberships.find((item)=>membershipSelect.value===`${item.name} · ${item.customer}`);
+    if(membershipDiscountInput)membershipDiscountInput.value=String(member?.discountPercent||0);
+  });
   billForm.addEventListener('input',renderBillBreakup);
   billForm.addEventListener('change',renderBillBreakup);
   renderBillBreakup();
@@ -2637,7 +2691,7 @@ function openBillForm(appointment = null) {
     availableServices,
     preselectedServices,
     hair: appointment?.hair || 'Medium',
-    staffNames: state.staff.map((s) => s.name),
+    staffNames: [...new Set([...state.staff.map((s) => s.name),appointment?.staff].filter(Boolean))],
     staff: appointment?.staff || state.staff[0]?.name || '',
     productChoices,
     membershipChoices: ['No membership or package',...memberships.map((item)=>`${item.name} · ${item.customer}`)],
@@ -3135,31 +3189,68 @@ function openStaffForm(member=null) {
   const selectedRoles=memberRoles.length?memberRoles:['Hair stylist'];
   const roles=['Senior stylist','Hair stylist','Skin therapist','Beautician','Nail artist','Makeup artist','Receptionist','Manager','Helper',...(state.roles||[]).map((role)=>typeof role==='string'?role:role.name),...selectedRoles].filter((role,index,list)=>role&&list.indexOf(role)===index);
   const roleOptions=roles.map((role)=>`<option value="${esc(role)}" ${selectedRoles.includes(role)?'selected':''}>${esc(role)}</option>`).join('');
-  const body=`<div class="form-grid">${field('Full name','name','text',null,member?.name||'',true)}<div class="form-field full"><label for="form-roles">Roles / specialties</label><select id="form-roles" class="form-control" name="roles" multiple required>${roleOptions}</select><span class="form-hint">Choose all roles and specialties that apply.</span></div>${field('Add another role / specialty','customRole','text',null,'',false,'This role will be available for other team members too.')}${field('Employee ID','employeeId','text',null,member?.employeeId||'')}${field('Mobile number','phone','tel',null,member?.phone||'')}${field('Email','email','email',null,member?.email||'')}${field('Address','address','text',null,member?.address||'')}${field('Emergency contact','emergencyContact','tel',null,member?.emergencyContact||'')}${field('Monthly salary master (₹)','salaryMaster','number',null,String(member?.salaryMaster??0))}${field('Employment status','employmentStatus',null,['Active','Inactive'],member?.employmentStatus||'Active')}${field('Commission type','commissionType',null,['No commission','Fixed amount per service','Percentage of service value','Percentage of product sales'],member?.commissionType||'Percentage of service value',true)}${field('Commission amount / rate','commissionRate','number',null,String(member?.commissionRate??10),true)}${field('First day','date','date',null,member?.date||dateISO())}</div>`;
-  modalForm(member?'Edit team member':'Welcome a team member',member?'Update roles, contact and commission settings.':'Add a new name to your studio team.',body,member?'Save team member':'Add team member',(data,form)=>{
-    const name=data.name.trim(),rate=Number(data.commissionRate),salaryMaster=Number(data.salaryMaster||0);
+  const saveState=confirmedModalSave(()=>{closeModal();render();});
+  const addedRoles=[];
+  let saveMessage='';
+  const body=`<div class="form-grid">${field('Full name','name','text',null,member?.name||'',true)}<div class="form-field full"><label for="form-roles">Roles / specializations</label><select id="form-roles" class="form-control" name="roles" multiple required>${roleOptions}</select><span class="form-hint">Choose all roles and specializations that apply.</span></div><div class="form-field full"><label for="form-customRole">New specialization</label><div class="staff-specialization-add"><input id="form-customRole" class="form-control" name="customRole" type="text"><button class="button" type="button" data-add-specialization>Add specialization</button></div><span class="form-hint">Added specializations are available for other team members after saving.</span></div>${field('Employee ID','employeeId','text',null,member?.employeeId||'')}${field('Mobile number','phone','tel',null,member?.phone||'',true)}${field('Email (optional)','email','email',null,member?.email||'')}${field('Address','address','text',null,member?.address||'')}${field('Emergency contact','emergencyContact','tel',null,member?.emergencyContact||'')}${field('Monthly salary master (₹)','salaryMaster','number',null,String(member?.salaryMaster??0))}${field('Employment status','employmentStatus',null,['Active','Inactive'],member?.employmentStatus||'Active')}${field('Commission type','commissionType',null,['No commission','Fixed amount per service','Percentage of service value','Percentage of product sales'],member?.commissionType||'Percentage of service value',true)}${field('Commission amount / rate','commissionRate','number',null,String(member?.commissionRate??10),true)}${field('First day','date','date',null,member?.date||dateISO())}</div>`;
+  modalForm(member?'Edit team member':'Welcome a team member',member?'Update roles, contact and commission settings.':'Add a new name to your studio team.',body,member?'Save team member':'Add team member',async(data,form)=>{
+    if(saveState.pending){await saveState.save(form,saveMessage);return;}
+    const name=data.name.trim(),phone=String(data.phone||'').trim(),rate=Number(data.commissionRate),salaryMaster=Number(data.salaryMaster||0);
     const customRole=data.customRole.trim();
-    const roles=[...new Set([...form.querySelector('[name="roles"]').selectedOptions].map((option)=>option.value).concat(customRole?[customRole]:[]))];
+    const roleSelect=form.querySelector('[name="roles"]');
+    const existingRole=[...roleSelect.options].find((option)=>option.value.toLowerCase()===customRole.toLowerCase());
+    const roles=[...new Set([...roleSelect.selectedOptions].map((option)=>option.value).concat(customRole?[existingRole?.value||customRole]:[]))];
+    if(!phone)return showFormError('Enter the team member’s mobile number.');
     if(!name||!roles.length||!Number.isFinite(rate)||rate<0||rate>100||!Number.isFinite(salaryMaster)||salaryMaster<0)return showFormError('Enter a name, at least one role, valid monthly salary and a commission rate from 0 to 100%.');
     const conflict=state.staff.find((item)=>item.name.toLowerCase()===name.toLowerCase()&&item!==member);
     if(conflict)return showFormError('A team member with that name already exists.');
     if(data.employeeId&&state.staff.some((item)=>item.employeeId===data.employeeId&&item!==member))return showFormError('That employee ID is already in use.');
-    if(customRole){
+    const newRoles=[...addedRoles,...(customRole&&!existingRole?[customRole]:[])];
+    if(newRoles.length){
       state.roles||=[];
-      if(!state.roles.some((item)=>(typeof item==='string'?item:item.name)===customRole))state.roles.push({id:`ROLE-${Date.now()}`,name:customRole});
+      for(const role of newRoles){
+        if(!state.roles.some((item)=>String(typeof item==='string'?item:item.name).toLowerCase()===role.toLowerCase()))state.roles.push({id:`ROLE-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,name:role});
+      }
     }
     if(member){
       const oldName=member.name;
-      Object.assign(member,{...data,name,roles,commissionRate:rate,salaryMaster,employmentStatus:data.employmentStatus||'Active'});
+      Object.assign(member,{...data,name,phone,roles,commissionRate:rate,salaryMaster,employmentStatus:data.employmentStatus||'Active'});
       if(oldName!==name){
-        for(const collection of [state.appointments,state.bills,state.attendance,state.leaves,state.salaries])for(const record of collection||[])if(record.staff===oldName)record.staff=name;
+        for(const collection of [state.appointments,state.bills,state.attendance,state.leaves,state.salaries,state.salaryAdvances,state.packageRedemptions,state.serviceHistory,state.feedback,state.complaints])for(const record of collection||[])if(record.staff===oldName)record.staff=name;
+        for(const customer of state.customers||[])if(customer.preferredBeautician===oldName)customer.preferredBeautician=name;
+        for(const reminder of state.reminders||[]){
+          const visit=state.appointments.find((item)=>item.id===reminder.appointmentId);
+          if(reminder.type==='Appointment'&&visit?.staff===name)reminder.detail=`${visit.service} · ${visit.time} · ${visit.staff}`;
+        }
       }
       logActivity(`Updated team member ${name}`);
     }else{
-      state.staff.push({...data,name,roles,commissionRate:rate,salaryMaster,employmentStatus:data.employmentStatus||'Active',status:'Present',services:0,commission:0});
+      state.staff.push({...data,id:`EMP-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,name,phone,roles,commissionRate:rate,salaryMaster,employmentStatus:data.employmentStatus||'Active',status:'Present',services:0,commission:0});
       logActivity(`Added team member ${name}`);
     }
-    if(persist(member?'Team member updated':`${name} added to the team`)){closeModal();render();}
+    saveMessage=member?'Team member updated':`${name} added to the team`;
+    await saveState.save(form,saveMessage);
+  },false,saveState.close);
+  const form=document.querySelector('#activeForm');
+  form.querySelector('[data-add-specialization]').addEventListener('click',()=>{
+    const input=form.querySelector('[name="customRole"]');
+    const role=input.value.trim();
+    if(!role)return showFormError('Enter a specialization to add.');
+    const select=form.querySelector('[name="roles"]');
+    let option=[...select.options].find((item)=>item.value.toLowerCase()===role.toLowerCase());
+    if(!option){
+      option=document.createElement('option');
+      option.value=role;
+      option.textContent=role;
+      select.append(option);
+      addedRoles.push(role);
+    }
+    option.selected=true;
+    input.value='';
+    refreshSearchableSelect(select);
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+    const error=form.querySelector('#formError');
+    if(error)error.hidden=true;
   });
 }
 function openAttendanceForm(staffName='') {
@@ -3934,8 +4025,7 @@ function billPdfFile(bill) {
       drawText(context,'Service bill',left,265,'bold 42px Arial');
       drawText(context,`${bill.id} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}`,left,315,'24px Arial','#777');
       drawText(context,`Client: ${bill.customer}`,left,385,'26px Arial');
-      drawText(context,`Beautician: ${bill.staff||'—'}`,left,430,'24px Arial','#555');
-      drawRule(context,465);y=525;
+      drawRule(context,420);y=480;
     }
     return {canvas,context,y};
   };
@@ -4060,7 +4150,7 @@ function printBill(id,format='a4',targetWindow=null) {
   const lines=(bill.lineItems||[{type:'Service',name:bill.service,quantity:1,unitPrice:bill.subtotal??bill.total}]).map((item)=>`<div class="row"><span>${esc(item.name)} × ${Number(item.quantity||1)}<small>${esc(item.type)} · ${currency(item.unitPrice)} each${Number(item.discountAmount||0)>0?` · − ${currency(item.discountAmount)} discount`:''}</small></span><strong>${currency(Number(item.quantity||1)*Number(item.unitPrice||0))}</strong></div>`).join('');
   const payments=(bill.paymentSplits||[]).map((item)=>`${esc(item.mode)} ${currency(item.amount)}`).join(' · ')||`${esc(bill.paymentMode||'Payment')} · ${currency(bill.paid)}`;
   const paper=format==='thermal'?'@page{size:80mm auto;margin:4mm}body{max-width:72mm;padding:4mm;font-size:12px}.brand{font-size:22px}.row{padding:5px 0}.total{font-size:16px}':'@page{size:A4;margin:18mm}body{max-width:520px;padding:24px;font-size:14px}.row{padding:9px 0}.total{font-size:20px}';
-  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}<br><strong>Beautician:</strong> ${esc(bill.staff||'—')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}${Number(bill.discount||0)?`<div class="row"><span>Total discounts</span><strong>− ${currency(bill.discount)}</strong></div>`:''}${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
+  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}${Number(bill.discount||0)?`<div class="row"><span>Total discounts</span><strong>− ${currency(bill.discount)}</strong></div>`:''}${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
   popup.document.close();
 }
 document.querySelector('#navigation').addEventListener('click',(event)=>{const item=event.target.closest('[data-page]');if(item)navigate(item.dataset.page);});
