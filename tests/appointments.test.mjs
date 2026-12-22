@@ -21,6 +21,125 @@ test('upcoming appointments normalize dates and exclude past or inactive visits'
   assert.equal(context.isUpcomingAppointment({date:'2026-12-07',status:'Completed'},'2026-12-06'),false);
 });
 
+test('appointment diary exposes calendar views without the old list view',()=>{
+  const renderStart=source.indexOf('function renderAppointments()');
+  const renderEnd=source.indexOf('function renderReminders()',renderStart);
+  assert.ok(renderStart>=0&&renderEnd>renderStart);
+  const appointments=[
+    {id:'APT-1',date:'2026-11-28',time:'10:00',duration:'60 min',customer:'Asha',customerId:'C1',services:['Haircut'],service:'Haircut',staff:'Nisha',status:'Booked',amount:499},
+    {id:'APT-2',date:'2026-11-28',time:'10:30',duration:'30 min',customer:'Mina',customerId:'C2',services:['Facial'],service:'Facial',staff:'Riya',status:'Confirmed',amount:899}
+  ];
+  const viewContext=vm.createContext({
+    activeDate:'2026-11-28',
+    appointmentView:'day',
+    appointmentFilters:{staff:'',service:'',status:''},
+    state:{appointments,staff:[{name:'Nisha'}],services:[{name:'Haircut'}]},
+    appointmentDateKey:context.appointmentDateKey,
+    appointmentDurationMinutes:context.appointmentDurationMinutes,
+    dateISO:(value=new Date())=>`${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`,
+    fmtDate:(value,options={})=>new Intl.DateTimeFormat('en-GB',options).format(new Date(`${String(value).slice(0,10)}T12:00:00`)),
+    esc:(value)=>String(value??'').replace(/[&<>"']/g,(character)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character])),
+    pageHeader:()=>'<header></header>',
+    dateEntryMarkup:()=>'<input>',
+    currency:(value)=>`₹${value}`,
+    avatar:()=>'<i></i>',
+    actionIcon:()=>'<i></i>',
+    statusClass:(value)=>String(value||'').toLowerCase().replace(/\s+/g,'-')
+  });
+  vm.runInContext(source.slice(renderStart,renderEnd),viewContext);
+
+  const day=viewContext.renderAppointments();
+  assert.match(day,/calendar-single-grid/);
+  assert.match(day,/data-calendar-slot="2026-11-28\|10:00"/);
+  assert.match(day,/data-edit-appointment="APT-1"/);
+  assert.match(day,/draggable="true"/);
+  assert.match(day,/data-drop-date="2026-11-28"/);
+  assert.match(day,/width:calc\(50% - 4px\)/);
+
+  viewContext.appointmentView='week';
+  const week=viewContext.renderAppointments();
+  assert.match(week,/calendar-week-grid/);
+  assert.match(week,/Mon/);
+  assert.match(week,/Sun/);
+
+  viewContext.appointmentView='month';
+  const month=viewContext.renderAppointments();
+  assert.match(month,/calendar-month-grid/);
+  assert.match(month,/data-calendar-date="2026-11-28"/);
+  assert.match(month,/data-drop-date="2026-11-28"/);
+
+  assert.doesNotMatch(week,/data-calendar-view="list"/);
+  viewContext.appointmentView='list';
+  const fallback=viewContext.renderAppointments();
+  assert.match(fallback,/calendar-single-grid/);
+  assert.doesNotMatch(fallback,/data-status-id="APT-1"/);
+});
+
+test('drag rescheduling updates appointment and its reminder and persists the move',async()=>{
+  const start=source.indexOf('async function rescheduleCalendarAppointment(');
+  const end=source.indexOf('function openAppointmentForm(',start);
+  assert.ok(start>=0&&end>start);
+  const appointment={id:'APT-1',date:'2026-11-28',time:'10:00',duration:'60 min',customer:'Asha',service:'Haircut',staff:'Nisha',status:'Booked'};
+  const state={
+    appointments:[appointment],
+    reminders:[{id:'RM-APT-1',appointmentId:'APT-1',type:'Appointment',customer:'Asha',detail:'Haircut · 10:00 · Nisha',date:'2026-11-28',status:'Upcoming'}],
+    activity:[]
+  };
+  const saves=[],toasts=[];
+  let renders=0;
+  const moveContext=vm.createContext({
+    state,
+    appointmentDateKey:context.appointmentDateKey,
+    appointmentConflicts:context.appointmentConflicts,
+    confirm:()=>true,
+    toast:(message)=>toasts.push(message),
+    logActivity:(label)=>state.activity.unshift({id:'ACT-1',label}),
+    persistConfirmed:async(message)=>{saves.push(message);toasts.push(message);return true;},
+    render:()=>renders++
+  });
+  vm.runInContext(source.slice(start,end),moveContext);
+
+  assert.equal(await moveContext.rescheduleCalendarAppointment('APT-1','2026-11-29','11:30'),true);
+  assert.equal(state.appointments[0].date,'2026-11-29');
+  assert.equal(state.appointments[0].time,'11:30');
+  assert.equal(state.reminders.length,1);
+  assert.equal(state.reminders[0].date,'2026-11-29');
+  assert.match(state.reminders[0].detail,/11:30/);
+  assert.deepEqual(saves,['Appointment rescheduled']);
+  assert.deepEqual(toasts,['Appointment rescheduled']);
+  assert.equal(renders,1);
+});
+
+test('drag rescheduling confirms beautician conflicts and restores state when saving fails',async()=>{
+  const start=source.indexOf('async function rescheduleCalendarAppointment(');
+  const end=source.indexOf('function openAppointmentForm(',start);
+  const first={id:'APT-1',date:'2026-11-28',time:'10:00',duration:'60 min',customer:'Asha',service:'Haircut',staff:'Nisha',status:'Booked'};
+  const conflicting={id:'APT-2',date:'2026-11-29',time:'11:00',duration:'60 min',customer:'Mina',service:'Facial',staff:'Nisha',status:'Booked'};
+  const state={appointments:[first,conflicting],reminders:[],activity:[]};
+  let confirms=0,saves=0;
+  const moveContext=vm.createContext({
+    state,
+    appointmentDateKey:context.appointmentDateKey,
+    appointmentConflicts:context.appointmentConflicts,
+    confirm:()=>{confirms++;return false;},
+    toast:()=>{},
+    logActivity:()=>{},
+    persistConfirmed:async()=>{saves++;return false;},
+    render:()=>{}
+  });
+  vm.runInContext(source.slice(start,end),moveContext);
+
+  assert.equal(await moveContext.rescheduleCalendarAppointment('APT-1','2026-11-29','10:30'),false);
+  assert.equal(confirms,1);
+  assert.equal(saves,0);
+  assert.equal(state.appointments[0].date,'2026-11-28');
+
+  moveContext.confirm=()=>true;
+  assert.equal(await moveContext.rescheduleCalendarAppointment('APT-1','2026-11-30','12:00'),false);
+  assert.equal(saves,1);
+  assert.equal(state.appointments[0].date,'2026-11-28');
+});
+
 test('appointment conflicts detect overlaps, exclude edits and inactive bookings',()=>{
   const appointments=[
     {id:'1',staff:'A',date:'2026-11-28',time:'10:00',duration:'60 min',status:'Booked'},
@@ -80,7 +199,7 @@ test('new appointments require an explicit employee and retry failed saves witho
   const state={customers:[{id:'C1',name:'Asha',phone:'123'}],staff:[{name:'Nisha'}],services:[{name:'Haircut',priceType:'Fixed',medium:100}],appointments:[],reminders:[]};
   const ctx=vm.createContext({
     state,dateISO:()=> '2026-11-28',esc:String,
-    field:(label,name,type,options,value)=>name==='staff'?JSON.stringify({options,value}):'',
+    field:(label,name,type,options,value)=>name==='staff'?JSON.stringify({options,value}):['date','time'].includes(name)?`${name}=${value}`:'',
     serviceChoices:()=>'',hairLengthField:()=>'',selectedServices:()=>['Haircut'],servicesNeedHairLength:()=>false,
     currentCustomer:(name)=>state.customers.find((customer)=>customer.name===name),
     modalForm:(...args)=>forms.push(args),
@@ -107,4 +226,7 @@ test('new appointments require an explicit employee and retry failed saves witho
   assert.equal(state.appointments.length,1);
   assert.equal(state.appointments[0].staff,'Nisha');
   assert.equal(closed,1);
+  ctx.openAppointmentForm(null,{date:'2026-12-24',time:'13:15'});
+  assert.match(forms[1][2],/date=2026-12-24/);
+  assert.match(forms[1][2],/time=13:15/);
 });

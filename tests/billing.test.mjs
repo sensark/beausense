@@ -32,9 +32,13 @@ function loadBillingHelpers() {
   const downloadedFiles = [];
   const downloadLinks = [];
   const canvasTexts = [];
+  const canvasTextStyles = [];
   const canvasContext = {
     fillRect: () => {},
-    fillText: (text) => { canvasTexts.push(String(text)); },
+    fillText: (text) => {
+      canvasTexts.push(String(text));
+      canvasTextStyles.push({ text: String(text), font: canvasContext.font });
+    },
     measureText: (text) => ({ width: String(text).length * 12 }),
     beginPath: () => {},
     moveTo: () => {},
@@ -157,7 +161,7 @@ function loadBillingHelpers() {
     source.slice(productStart, productEnd)
   ].join('\n');
   vm.runInContext(snippet, context);
-  return { context, modalRoot, modalActions, forms, openedUrls, downloadedFiles, downloadLinks, canvasTexts, getLastPrintedHtml: () => lastWrittenHtml };
+  return { context, modalRoot, modalActions, forms, openedUrls, downloadedFiles, downloadLinks, canvasTexts, canvasTextStyles, getLastPrintedHtml: () => lastWrittenHtml };
 }
 
 function mountPreview(context, values, memberships = [], services = ['Haircut']) {
@@ -696,6 +700,42 @@ test('bill details and receipts show the manual discount as its own breakup row'
   context.showBill('B-DISCOUNT');
   assert.match(modalRoot.innerHTML, /Other discount<\/strong><\/div><strong>− ₹50/);
   assert.match(modalRoot.innerHTML, /Total discounts<\/strong><\/div><strong>− ₹50/);
+});
+
+test('printed and PDF bills group services, discount entries, and the final calculation', () => {
+  const { context, canvasTexts, canvasTextStyles, getLastPrintedHtml } = loadBillingHelpers();
+  const bill = {
+    id: 'B-GROUPED', date: '2026-11-28', customer: 'Asha', staff: 'Employee Nisha',
+    lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499, discountAmount: 10 }],
+    subtotal: 499, itemDiscount: 10, packageAdjustment: 25, membershipDiscount: 20,
+    membershipRate: 5, offerName: 'Winter offer', offerDiscount: 30,
+    otherDiscount: 15, discount: 100, tax: 0, total: 399, paid: 399, due: 0,
+    paymentMode: 'UPI', refunds: []
+  };
+  context.state.bills.push(bill);
+
+  context.printBill(bill.id);
+  const printed = getLastPrintedHtml();
+  assert.ok(printed.indexOf('Services &amp; products') < printed.indexOf('Discounts'));
+  assert.ok(printed.indexOf('Discounts') < printed.indexOf('Final calculation'));
+  assert.match(printed, /class="row subtotal"><span>Subtotal<\/span>/);
+  assert.match(printed, /class="row subrow"><span>Package adjustment<\/span>/);
+  assert.match(printed, /class="row subrow"><span>Membership discount<\/span>/);
+  assert.match(printed, /class="row subrow"><span>Offer · Winter offer<\/span>/);
+  assert.match(printed, /class="row subrow"><span>Other discount<\/span>/);
+  assert.doesNotMatch(printed, /Employee Nisha|Beautician/);
+
+  context.billPdfFile(bill);
+  assert.ok(canvasTexts.indexOf('Services & products') < canvasTexts.indexOf('Discounts'));
+  assert.ok(canvasTexts.indexOf('Discounts') < canvasTexts.indexOf('Final calculation'));
+  assert.ok(canvasTexts.includes('Package adjustment'));
+  assert.ok(canvasTexts.includes('Membership discount'));
+  assert.ok(canvasTexts.includes('Offer · Winter offer'));
+  assert.ok(canvasTexts.includes('Other discount'));
+  for (const label of ['Subtotal', 'Total discounts']) {
+    assert.match(canvasTextStyles.find((entry) => entry.text === label)?.font || '', /bold/);
+  }
+  assert.equal(canvasTexts.some((text) => /Employee Nisha|Beautician/.test(text)), false);
 });
 
 test('legacy bills still show discount remainder when otherDiscount is zero', () => {

@@ -165,6 +165,7 @@ let activeDate = dateISO();
 let activeReportMonth = dateISO().slice(0,7);
 let activeReportDate = dateISO();
 let appointmentView = 'day';
+let calendarDragOffsetY = 0;
 let appointmentFilters = { staff: '', service: '', status: '' };
 let inactiveThreshold = 60;
 let billFilters = { search: '', date: '', mode: '', quick: '' };
@@ -963,21 +964,77 @@ function renderCustomers() {
 function renderAppointments() {
   const date = new Date(`${activeDate}T12:00:00`);
   let start = new Date(date), end = new Date(date);
-  if (appointmentView === 'week') {
+  const rangeView = appointmentView === 'week' || appointmentView === 'month' ? appointmentView : 'day';
+  if (rangeView === 'week') {
     start.setDate(date.getDate() - ((date.getDay() + 6) % 7));
     end = new Date(start); end.setDate(start.getDate() + 7);
-  } else if (appointmentView === 'month') {
-    start = new Date(date.getFullYear(), date.getMonth(), 1);
+  } else if (rangeView === 'month') {
+    const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
+    start = new Date(monthStart);
+    start.setDate(monthStart.getDate() - ((monthStart.getDay() + 6) % 7));
     end = new Date(date.getFullYear(), date.getMonth() + 1, 1);
+    end.setDate(end.getDate() + (7 - ((end.getDay() + 6) % 7)) % 7);
   } else end.setDate(date.getDate() + 1);
   const from = dateISO(start), until = dateISO(end);
-  const day = state.appointments.filter((item) => appointmentDateKey(item.date) >= from && appointmentDateKey(item.date) < until)
+  const appointments = state.appointments.filter((item) => appointmentDateKey(item.date) >= from && appointmentDateKey(item.date) < until)
     .filter((item) => !appointmentFilters.staff || item.staff === appointmentFilters.staff)
     .filter((item) => !appointmentFilters.service || (item.services || [item.service]).some((name) => name.toLowerCase().includes(appointmentFilters.service.toLowerCase())))
     .filter((item) => !appointmentFilters.status || item.status === appointmentFilters.status);
-  const rows = day.sort((a,b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).map((item,index) => `<tr><td>${appointmentView !== 'day' ? `<small>${fmtDate(item.date,{weekday:'short',month:'short',day:'numeric'})}</small><br>` : ''}<strong>${esc(item.time)}</strong><small class="muted-cell"> · ${esc(item.duration)}</small></td><td><div class="table-person">${avatar(item.customer,index)}<span><strong>${esc(item.customer)}</strong><small>${esc(item.customerId || item.phone || 'Walk-in')}</small></span></div></td><td>${esc((item.services || [item.service]).join(' · '))}</td><td>${esc(item.staff)}</td><td>${currency(item.amount)}</td><td><select class="filter-select status-select" data-status-id="${esc(item.id)}">${['Booked','Confirmed','Arrived','Service Started','Completed','Cancelled','No Show'].map((status) => `<option ${status === item.status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><div class="appointment-actions"><button class="icon-action appointment-action appointment-action-edit" data-edit-appointment="${esc(item.id)}" title="Edit or reschedule" aria-label="Edit or reschedule appointment">${actionIcon('edit')}</button><button class="icon-action appointment-action appointment-action-repeat" data-repeat-appointment="${esc(item.id)}" title="Repeat next week" aria-label="Repeat appointment next week">${actionIcon('repeat')}</button><button class="icon-action appointment-action appointment-action-bill" data-bill-appointment="${esc(item.id)}" title="Create bill" aria-label="Create bill for appointment">${actionIcon('receipt')}</button><button class="icon-action appointment-action appointment-action-cancel" data-cancel-appointment="${esc(item.id)}" title="Cancel appointment" aria-label="Cancel appointment">${actionIcon('close')}</button></div></td></tr>`).join('');
-  const period = appointmentView === 'month' ? date.toLocaleDateString('en-IN',{month:'long',year:'numeric'}) : appointmentView === 'week' ? `${fmtDate(from,{month:'short',day:'numeric'})} – ${fmtDate(dateISO(new Date(end.getTime()-86400000)),{month:'short',day:'numeric'})}` : activeDate === dateISO() ? "Today's appointments" : fmtDate(activeDate, { weekday: 'long', month: 'long', day: 'numeric' });
-  return `${pageHeader('Appointment diary', 'A little time set aside for the people who matter.', `<button class="button" data-action="customer">＋ Walk-in client</button><button class="button primary" data-action="appointment">＋ New appointment</button>`)}<article class="panel"><div class="panel-header"><div><h2 class="panel-title">${period}</h2><p class="panel-subtitle">${day.length} visits scheduled · Update status, reschedule or repeat a visit.</p><div class="heading-actions" style="margin-top:9px"><button class="button small ${appointmentView==='day'?'primary':''}" data-calendar-view="day">Day</button><button class="button small ${appointmentView==='week'?'primary':''}" data-calendar-view="week">Week</button><button class="button small ${appointmentView==='month'?'primary':''}" data-calendar-view="month">Month</button></div></div><div class="table-toolbar"><button class="button small" data-date-offset="-1">←</button>${dateEntryMarkup('appointmentDate','',activeDate,'filter-select',false,'appointment date')}<button class="button small" data-date-offset="1">→</button><button class="button small ${activeDate === dateISO() ? 'primary' : ''}" data-date-today>Today</button></div></div><div class="panel-header" style="padding-top:0"><div class="table-toolbar"><select class="filter-select" data-appointment-filter="staff"><option value="">All beauticians</option>${state.staff.map((s)=>`<option ${appointmentFilters.staff===s.name?'selected':''}>${esc(s.name)}</option>`).join('')}</select><select class="filter-select" data-appointment-filter="service"><option value="">All services</option>${state.services.map((s)=>`<option ${appointmentFilters.service===s.name?'selected':''}>${esc(s.name)}</option>`).join('')}</select><select class="filter-select" data-appointment-filter="status"><option value="">All statuses</option>${['Booked','Confirmed','Arrived','Service Started','Completed','Cancelled','No Show'].map((s)=>`<option ${appointmentFilters.status===s?'selected':''}>${s}</option>`).join('')}</select></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Time</th><th>Client</th><th>Visit</th><th>Beautician</th><th>Expected</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows || '<tr><td colspan="7"><div class="empty-state"><strong>A little breathing room</strong>No appointments are booked in this view.</div></td></tr>'}</tbody></table></div><div class="table-footer">Appointments are stored in the studio database</div></article>`;
+  appointments.sort((a,b) => `${appointmentDateKey(a.date)}${a.time}`.localeCompare(`${appointmentDateKey(b.date)}${b.time}`));
+  const period = rangeView === 'month' ? date.toLocaleDateString('en-IN',{month:'long',year:'numeric'}) : rangeView === 'week' ? `${fmtDate(from,{month:'short',day:'numeric'})} – ${fmtDate(dateISO(new Date(end.getTime()-86400000)),{month:'short',day:'numeric'})}` : activeDate === dateISO() ? "Today's appointments" : fmtDate(activeDate, { weekday: 'long', month: 'long', day: 'numeric' });
+  const hours=Array.from({length:14},(_,index)=>index+8);
+  const dayAppointments=(dayDate)=>appointments.filter((item)=>appointmentDateKey(item.date)===dayDate);
+  const slotButtons=(dayDate)=>hours.map((hour)=>`<button class="calendar-slot" data-calendar-slot="${dayDate}|${String(hour).padStart(2,'0')}:00" aria-label="Add appointment on ${fmtDate(dayDate,{weekday:'long',month:'long',day:'numeric'})} at ${hour}:00"></button>`).join('');
+  const timelineEvents=(dayDate)=>{
+    const items=dayAppointments(dayDate).map((item)=>{
+      const match=String(item.time||'').match(/^(\d{1,2}):(\d{2})$/);
+      const hour=Number(match?.[1]),minute=Number(match?.[2]);
+      const start=match&&hour<24&&minute<60?hour*60+minute:8*60;
+      return {item,start,end:start+Math.max(15,appointmentDurationMinutes(item.duration)||60)};
+    }).sort((a,b)=>a.start-b.start||a.end-b.end);
+    const groups=[];
+    let group=[],groupEnd=-1;
+    for(const entry of items){
+      if(group.length&&entry.start>=groupEnd){groups.push(group);group=[];groupEnd=-1;}
+      group.push(entry);groupEnd=Math.max(groupEnd,entry.end);
+    }
+    if(group.length)groups.push(group);
+    return groups.flatMap((entries)=> {
+      const columns=[];
+      entries.forEach((entry)=>{
+        let column=columns.findIndex((columnEnd)=>columnEnd<=entry.start);
+        if(column<0)column=columns.length;
+        columns[column]=entry.end;
+        entry.column=column;
+      });
+      const count=columns.length;
+      return entries.map(({item,start:minutes,column})=>{
+        const top=Math.max(0,Math.min(hours.length*56-42,(minutes-8*60)*56/60));
+        const height=Math.max(38,Math.min(190,(Math.max(15,appointmentDurationMinutes(item.duration)||60))*56/60-4));
+        const left=`calc(${column*100/count}% + 2px)`;
+        const width=`calc(${100/count}% - 4px)`;
+        const service=(item.services||[item.service]).join(' · ');
+        return `<button class="calendar-event status-${statusClass(item.status)}" draggable="true" style="top:${top}px;height:${height}px;left:${left};width:${width}" data-edit-appointment="${esc(item.id)}" data-drag-appointment="${esc(item.id)}" title="Drag to reschedule · ${esc(`${item.time} · ${item.customer} · ${service} · ${item.staff}`)}"><strong>${esc(item.time)} · ${esc(item.customer)}</strong><span>${esc(service)}</span><small>${esc(item.staff)} · ${esc(item.status)}</small></button>`;
+      });
+    }).join('');
+  };
+  const weekDates=Array.from({length:7},(_,index)=>{const current=new Date(start);current.setDate(start.getDate()+index);return dateISO(current);});
+  const weekHeader=`<div class="calendar-time-spacer"></div>${weekDates.map((dayDate)=>`<div class="calendar-day-heading ${dayDate===dateISO()?'is-today':''}"><span>${fmtDate(dayDate,{weekday:'short'})}</span><strong>${Number(dayDate.slice(-2))}</strong><small>${dayAppointments(dayDate).length} visits</small></div>`).join('')}`;
+  const dayHeader=`<div class="calendar-time-spacer"></div><div class="calendar-day-heading is-single ${activeDate===dateISO()?'is-today':''}"><span>${fmtDate(activeDate,{weekday:'long'})}</span><strong>${Number(activeDate.slice(-2))}</strong><small>${dayAppointments(activeDate).length} visits</small></div>`;
+  const hourLabels=hours.map((hour)=>`<div class="calendar-hour-label">${String(hour).padStart(2,'0')}:00</div>`).join('');
+  const weekCalendar=`<div class="calendar-scroll"><div class="calendar-grid calendar-week-grid"><div class="calendar-grid-header">${weekHeader}</div><div class="calendar-grid-body"><div class="calendar-hours">${hourLabels}</div>${weekDates.map((dayDate)=>`<div class="calendar-day-column" data-drop-date="${dayDate}"><div class="calendar-slot-stack">${slotButtons(dayDate)}</div>${timelineEvents(dayDate)}</div>`).join('')}</div></div></div>`;
+  const dayCalendar=`<div class="calendar-scroll calendar-day-scroll"><div class="calendar-grid calendar-single-grid"><div class="calendar-grid-header">${dayHeader}</div><div class="calendar-grid-body"><div class="calendar-hours">${hourLabels}</div><div class="calendar-day-column" data-drop-date="${activeDate}"><div class="calendar-slot-stack">${slotButtons(activeDate)}</div>${timelineEvents(activeDate)}</div></div></div></div>`;
+  const monthStart=new Date(start);
+  const totalDays=Math.round((end.getTime()-monthStart.getTime())/86400000);
+  const monthCells=Array.from({length:totalDays},(_,index)=>{
+    const cellDate=new Date(monthStart);cellDate.setDate(monthStart.getDate()+index);
+    const dayDate=dateISO(cellDate);
+    const entries=dayAppointments(dayDate);
+    return `<section class="calendar-month-cell ${cellDate.getMonth()===date.getMonth()?'':'is-outside'} ${dayDate===dateISO()?'is-today':''}" data-drop-date="${dayDate}"><button class="calendar-date-link" data-calendar-date="${dayDate}" aria-label="View ${fmtDate(dayDate,{weekday:'long',month:'long',day:'numeric'})}">${cellDate.getDate()}</button>${entries.slice(0,3).map((item)=>`<button class="calendar-month-event status-${statusClass(item.status)}" draggable="true" data-drag-appointment="${esc(item.id)}" data-edit-appointment="${esc(item.id)}" title="Drag to reschedule · ${esc(`${item.time} · ${item.customer} · ${(item.services||[item.service]).join(' · ')}`)}"><strong>${esc(item.time)}</strong> ${esc(item.customer)}</button>`).join('')}${entries.length>3?`<span class="calendar-more">+${entries.length-3} more</span>`:''}<button class="calendar-month-add" data-calendar-slot="${dayDate}|10:00" aria-label="Add appointment on ${fmtDate(dayDate,{month:'long',day:'numeric'})}">＋</button></section>`;
+  }).join('');
+  const monthCalendar=`<div class="calendar-month-scroll"><div class="calendar-month-grid"><div class="calendar-month-weekdays">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((label)=>`<span>${label}</span>`).join('')}</div>${monthCells}</div></div>`;
+  const calendar=appointmentView==='week'?weekCalendar:appointmentView==='month'?monthCalendar:dayCalendar;
+  return `${pageHeader('Appointment diary','A little time set aside for the people who matter.',`<button class="button" data-action="customer">＋ Walk-in client</button><button class="button primary" data-action="appointment">＋ New appointment</button>`)}<article class="panel appointment-calendar-panel"><div class="panel-header appointment-calendar-toolbar"><div><h2 class="panel-title">${period}</h2><p class="panel-subtitle">${appointments.length} visits scheduled · Select a visit to edit or an open time to book.</p><div class="heading-actions calendar-view-switcher" role="group" aria-label="Calendar view">${[['day','Day'],['week','Week'],['month','Month']].map(([view,label])=>`<button class="button small ${appointmentView===view?'primary':''}" data-calendar-view="${view}" aria-pressed="${appointmentView===view}">${label}</button>`).join('')}</div></div><div class="table-toolbar calendar-date-controls"><button class="button small" data-date-offset="-1" aria-label="Previous ${rangeView}">←</button>${dateEntryMarkup('appointmentDate','',activeDate,'filter-select',false,'appointment date')}<button class="button small" data-date-offset="1" aria-label="Next ${rangeView}">→</button><button class="button small ${activeDate===dateISO()?'primary':''}" data-date-today>Today</button></div></div><div class="panel-header appointment-calendar-filters"><div class="table-toolbar"><select class="filter-select" data-appointment-filter="staff"><option value="">All beauticians</option>${state.staff.map((staff)=>`<option ${appointmentFilters.staff===staff.name?'selected':''}>${esc(staff.name)}</option>`).join('')}</select><select class="filter-select" data-appointment-filter="service"><option value="">All services</option>${state.services.map((service)=>`<option ${appointmentFilters.service===service.name?'selected':''}>${esc(service.name)}</option>`).join('')}</select><select class="filter-select" data-appointment-filter="status"><option value="">All statuses</option>${['Booked','Confirmed','Arrived','Service Started','Completed','Cancelled','No Show'].map((status)=>`<option ${appointmentFilters.status===status?'selected':''}>${status}</option>`).join('')}</select></div></div>${calendar}<div class="table-footer">Appointments are stored in the studio database</div></article>`;
 }
 function renderReminders() {
   const items = getReminderItems();
@@ -1599,6 +1656,53 @@ function bindPageEvents() {
   document.querySelector('#appointmentDate')?.addEventListener('change', (event) => { const date=readDateEntry(event.target);if(date!==null){activeDate=date||dateISO();render();} });
   document.querySelectorAll('[data-date-offset]').forEach((el) => el.addEventListener('click', () => { const d = new Date(`${activeDate}T12:00:00`); const offset=Number(el.dataset.dateOffset); if(appointmentView==='week') d.setDate(d.getDate()+offset*7); else if(appointmentView==='month') d.setMonth(d.getMonth()+offset); else d.setDate(d.getDate()+offset); activeDate = dateISO(d); render(); }));
   document.querySelectorAll('[data-calendar-view]').forEach((el) => el.addEventListener('click', () => { appointmentView=el.dataset.calendarView; render(); }));
+  document.querySelectorAll('[data-calendar-slot]').forEach((el)=>el.addEventListener('click',()=>{
+    const [date,time]=el.dataset.calendarSlot.split('|');
+    openAppointmentForm(null,{date,time});
+  }));
+  document.querySelectorAll('[data-drag-appointment]').forEach((el)=>{
+    el.addEventListener('dragstart',(event)=>{
+      event.dataTransfer.setData('text/plain',el.dataset.dragAppointment);
+      event.dataTransfer.effectAllowed='move';
+      calendarDragOffsetY=event.clientY-el.getBoundingClientRect().top;
+      el.classList.add('is-dragging');
+    });
+    el.addEventListener('dragend',()=>{
+      el.classList.remove('is-dragging');
+      document.querySelectorAll('.is-drop-target').forEach((target)=>target.classList.remove('is-drop-target'));
+    });
+  });
+  document.querySelectorAll('[data-drop-date]').forEach((el)=>{
+    el.addEventListener('dragover',(event)=>{
+      event.preventDefault();
+      if(event.dataTransfer)event.dataTransfer.dropEffect='move';
+      el.classList.add('is-drop-target');
+    });
+    el.addEventListener('dragleave',(event)=>{
+      if(!event.relatedTarget||!el.contains(event.relatedTarget))el.classList.remove('is-drop-target');
+    });
+    el.addEventListener('drop',(event)=>{
+      event.preventDefault();
+      el.classList.remove('is-drop-target');
+      const id=event.dataTransfer?.getData('text/plain');
+      if(!id)return;
+      const date=el.dataset.dropDate;
+      let time=state.appointments.find((item)=>item.id===id)?.time||'08:00';
+      const dayColumn=event.target.closest('.calendar-day-column');
+      if(dayColumn){
+        const offset=Math.max(0,event.clientY-dayColumn.getBoundingClientRect().top-calendarDragOffsetY);
+        const quarter=Math.min(55,Math.floor(offset/56*4));
+        const minutes=8*60+quarter*15;
+        time=`${String(Math.floor(minutes/60)).padStart(2,'0')}:${String(minutes%60).padStart(2,'0')}`;
+      }
+      rescheduleCalendarAppointment(id,date,time);
+    });
+  });
+  document.querySelectorAll('[data-calendar-date]').forEach((el)=>el.addEventListener('click',()=>{
+    activeDate=el.dataset.calendarDate;
+    appointmentView='day';
+    render();
+  }));
   document.querySelectorAll('[data-appointment-filter]').forEach((el) => el.addEventListener('change', () => { appointmentFilters[el.dataset.appointmentFilter]=el.value; render(); }));
   document.querySelector('[data-date-today]')?.addEventListener('click', () => { activeDate = dateISO(); render(); });
   document.querySelectorAll('[data-status-id]').forEach((el) => el.addEventListener('change', () => { const item = state.appointments.find((a) => a.id === el.dataset.statusId); if(item) { item.status = el.value; logActivity(`${item.customer}'s appointment marked ${el.value.toLowerCase()}`); persist('Appointment updated'); render(); } }));
@@ -2358,7 +2462,36 @@ function confirmedModalSave(onSuccess) {
     }
   };
 }
-function openAppointmentForm(appointment = null) {
+async function rescheduleCalendarAppointment(id, date, time) {
+  const appointment=state.appointments.find((item)=>item.id===id);
+  if(!appointment||appointmentDateKey(appointment.date)===date&&appointment.time===time)return false;
+  const check=appointmentConflicts({staff:appointment.staff,date,time,duration:appointment.duration},state.appointments,id);
+  if(check.error){toast(check.error);return false;}
+  if(check.conflicts.length||check.unknown.length){
+    const details=check.conflicts.map((item)=>`${item.customer} · ${item.date} ${item.time} · ${item.duration}`).join('\n');
+    const unknown=check.unknown.length?`\n${check.unknown.length} other booking(s) have an unavailable time or duration; check the diary.`:'';
+    if(!confirm(`This beautician may already be booked:\n${details}${unknown}\n\nMove this appointment anyway?`))return false;
+  }
+  const previousAppointments=state.appointments;
+  const previousReminders=state.reminders;
+  const previousActivity=(state.activity||[]).slice();
+  const next={...appointment,date,time};
+  state.appointments=state.appointments.map((item)=>item.id===id?next:item);
+  state.reminders=(state.reminders||[]).filter((item)=>!(item.type==='Appointment'&&item.appointmentId===id));
+  state.reminders.push({id:`RM-${next.id}`,appointmentId:next.id,type:'Appointment',customer:next.customer,detail:`${next.service||next.services?.join(' · ')||''} · ${time} · ${next.staff}`,date,status:'Upcoming'});
+  logActivity(`Rescheduled ${next.customer}'s appointment to ${date} at ${time}`);
+  const saved=await persistConfirmed('Appointment rescheduled');
+  if(!saved){
+    state.appointments=previousAppointments;
+    state.reminders=previousReminders;
+    state.activity=previousActivity;
+    render();
+    return false;
+  }
+  render();
+  return true;
+}
+function openAppointmentForm(appointment = null, defaults = {}) {
   appointment=resolveLatestAppointment(appointment,state.appointments);
   const customerOptions = ['Select a client', 'Walk-in client', ...state.customers.map((c) => c.name)];
   const chosenServices = appointment?.services || (appointment?.service ? appointment.service.split(' · ') : []);
@@ -2366,7 +2499,7 @@ function openAppointmentForm(appointment = null) {
   const staffNames=['',...new Set([...state.staff.map((s)=>s.name),appointment?.staff].filter(Boolean))];
   const saveState=confirmedModalSave(()=>{closeModal();activePage='appointments';activeDate=savedDate;render();});
   let savedDate='';
-  const body = `<div class="form-grid">${field('Client','customer',null,customerOptions,appointment?.customer || 'Select a client',true)}<div class="form-field" data-walkin-field hidden><label>Walk-in name</label><input class="form-control" name="walkInName" value="${isWalkIn ? esc(appointment.customer) : ''}"></div><div class="form-field" data-walkin-field hidden><label>Walk-in mobile</label><input class="form-control" name="walkInPhone" type="tel" value="${isWalkIn ? esc(appointment.phone || '') : ''}"></div>${field('Visit date','date','date',null,appointment?.date || dateISO(),true)}${field('Time','time','time',null,appointment?.time || '10:00',true)}<div class="form-field full" data-appointment-services>${serviceChoices(state.services.filter((service)=>service.active!==false||chosenServices.includes(service.name)),chosenServices,'appointment')}</div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,staffNames,appointment?.staff || '',true)}${field('Expected duration','duration','text',null,appointment?.duration || '60 min')}${field('Notes','notes','textarea',null,appointment?.notes || '')}</div>`;
+  const body = `<div class="form-grid">${field('Client','customer',null,customerOptions,appointment?.customer || 'Select a client',true)}<div class="form-field" data-walkin-field hidden><label>Walk-in name</label><input class="form-control" name="walkInName" value="${isWalkIn ? esc(appointment.customer) : ''}"></div><div class="form-field" data-walkin-field hidden><label>Walk-in mobile</label><input class="form-control" name="walkInPhone" type="tel" value="${isWalkIn ? esc(appointment.phone || '') : ''}"></div>${field('Visit date','date','date',null,appointment?.date || defaults.date || dateISO(),true)}${field('Time','time','time',null,appointment?.time || defaults.time || '10:00',true)}<div class="form-field full" data-appointment-services>${serviceChoices(state.services.filter((service)=>service.active!==false||chosenServices.includes(service.name)),chosenServices,'appointment')}</div>${hairLengthField(appointment?.hair)}${field('Beautician','staff',null,staffNames,appointment?.staff || '',true)}${field('Expected duration','duration','text',null,appointment?.duration || '60 min')}${field('Notes','notes','textarea',null,appointment?.notes || '')}</div>`;
   modalForm(appointment ? 'Update appointment' : 'Book a little time', 'Add a visit to the studio diary. Multiple services can be included.', body, appointment ? 'Save appointment' : 'Add appointment', async (data, form) => {
     if(saveState.pending){await saveState.save(form,appointment?'Appointment updated':'Appointment added to the diary');return;}
     const selected = selectedServices(form);
@@ -4062,8 +4195,14 @@ function billPdfFile(bill) {
     }
     return {canvas,context,y};
   };
+  const drawSectionHeading=(label)=>{
+    if(page.y+54>bottom){canvasPages.push(page);page=createPage(true);}
+    drawText(page.context,label,left,page.y+30,'bold 25px Arial','#355a4d');
+    page.y+=48;
+  };
   let page=createPage();
   const items=bill.lineItems||[{type:'Service',name:bill.service,quantity:1,unitPrice:bill.subtotal??bill.total}];
+  drawSectionHeading('Services & products');
   for(const item of items){
     const label=`${item.name} × ${Number(item.quantity||1)}`;
     const labelLines=wrapText(page.context,label,800,'27px Arial');
@@ -4077,11 +4216,17 @@ function billPdfFile(bill) {
     drawRule(page.context,page.y);
     page.y+=10;
   }
+  const discountRows=[
+    ...(Number(bill.packageAdjustment||0)?[{label:'Package adjustment',amount:`− ${currency(bill.packageAdjustment)}`,subentry:true}]:[]),
+    ...billDiscountBreakdown(bill).map((discount)=>({label:discount.label,amount:`− ${currency(discount.amount)}`,subentry:true})),
+    ...(!Number(billDiscountTotal(bill))?[{label:'No discounts applied',amount:'',subentry:true}]:[]),
+    {label:'Total discounts',amount:`${billDiscountTotal(bill)>0?'− ':''}${currency(billDiscountTotal(bill))}`,discountTotal:true}
+  ];
   const summaryRows=[
-    {label:'Subtotal',amount:currency(bill.subtotal??bill.total)},
-    ...(Number(bill.packageAdjustment||0)?[{label:'Package adjustment',amount:`− ${currency(bill.packageAdjustment)}`}]:[]),
-    ...billDiscountBreakdown(bill).map((discount)=>({label:discount.label,amount:`− ${currency(discount.amount)}`})),
-    {label:'Total discounts',amount:`${billDiscountTotal(bill)>0?'− ':''}${currency(billDiscountTotal(bill))}`},
+    {label:'Subtotal',amount:currency(bill.subtotal??bill.total),subtotal:true},
+    {section:'Discounts'},
+    ...discountRows,
+    {section:'Final calculation'},
     ...(Number(bill.tax||0)?[{label:`Tax (${Number(bill.taxPercent||0)}%)`,amount:currency(bill.tax)}]:[]),
     ...(Number(bill.roundOff||0)?[{label:'Round-off adjustment',amount:`− ${currency(bill.roundOff)}`}]:[]),
     {label:'Total',amount:currency(bill.total),total:true},
@@ -4089,12 +4234,14 @@ function billPdfFile(bill) {
     {label:'Balance due',amount:currency(bill.due)}
   ];
   for(const row of summaryRows){
+    if(row.section){drawSectionHeading(row.section);continue;}
     const rowHeight=row.total?66:48;
     if(page.y+rowHeight>bottom){canvasPages.push(page);page=createPage(true);}
     if(row.total)drawRule(page.context,page.y+8);
     const y=page.y+(row.total?47:34);
-    drawText(page.context,row.label,left,y,row.total?'bold 30px Arial':'24px Arial',row.total?'#355a4d':'#29332d');
-    drawText(page.context,row.amount,right,y,row.total?'bold 30px Arial':'24px Arial',row.total?'#355a4d':'#29332d','right');
+    const x=row.subentry?left+24:left;
+    drawText(page.context,row.label,x,y,row.total||row.discountTotal||row.subtotal?'bold 24px Arial':'24px Arial',row.total||row.discountTotal||row.subtotal?'#355a4d':'#29332d');
+    drawText(page.context,row.amount,right,y,row.total||row.discountTotal||row.subtotal?'bold 24px Arial':'24px Arial',row.total||row.discountTotal||row.subtotal?'#355a4d':'#29332d','right');
     page.y+=rowHeight;
   }
   if(page.y+65>bottom){canvasPages.push(page);page=createPage(true);}
@@ -4181,9 +4328,13 @@ function printBill(id,format='a4',targetWindow=null) {
   const popup=targetWindow||window.open('','_blank','width=620,height=760'); if(!popup) return toast('Allow pop-ups to print this bill.');
   const settings={name:'Beau-Sense Studio',phone:'',branch:'',...state.settings};
   const lines=(bill.lineItems||[{type:'Service',name:bill.service,quantity:1,unitPrice:bill.subtotal??bill.total}]).map((item)=>`<div class="row"><span>${esc(item.name)} × ${Number(item.quantity||1)}<small>${esc(item.type)} · ${currency(item.unitPrice)} each${Number(item.discountAmount||0)>0?` · − ${currency(item.discountAmount)} discount`:''}</small></span><strong>${currency(Number(item.quantity||1)*Number(item.unitPrice||0))}</strong></div>`).join('');
+  const discountRows=[
+    ...(Number(bill.packageAdjustment||0)?[{label:'Package adjustment',amount:bill.packageAdjustment}]:[]),
+    ...billDiscountBreakdown(bill).map((discount)=>({label:discount.label,amount:discount.amount}))
+  ];
   const payments=(bill.paymentSplits||[]).map((item)=>`${esc(item.mode)} ${currency(item.amount)}`).join(' · ')||`${esc(bill.paymentMode||'Payment')} · ${currency(bill.paid)}`;
   const paper=format==='thermal'?'@page{size:80mm auto;margin:4mm}body{max-width:72mm;padding:4mm;font-size:12px}.brand{font-size:22px}.row{padding:5px 0}.total{font-size:16px}':'@page{size:A4;margin:18mm}body{max-width:520px;padding:24px;font-size:14px}.row{padding:9px 0}.total{font-size:20px}';
-  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}<div class="row"><span>Total discounts</span><strong>${billDiscountTotal(bill)>0?'− ':''}${currency(billDiscountTotal(bill))}</strong></div>${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
+  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.section-title{font-size:14px;margin:18px 0 4px;padding-bottom:5px;border-bottom:1px solid #aaa;color:#355a4d}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.subtotal{font-weight:bold}.subrow{padding-left:14px;border-bottom:0;color:#51665a}.discount-total{font-weight:bold;border-top:1px solid #aaa}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}</p><h3 class="section-title">Services &amp; products</h3>${lines}<div class="row subtotal"><span>Subtotal</span><strong>${currency(bill.subtotal??bill.total)}</strong></div><h3 class="section-title">Discounts</h3>${discountRows.map((discount)=>`<div class="row subrow"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')||'<div class="row subrow"><span>No discounts applied</span><strong>—</strong></div>'}<div class="row discount-total"><span>Total discounts</span><strong>${billDiscountTotal(bill)>0?'− ':''}${currency(billDiscountTotal(bill))}</strong></div><h3 class="section-title">Final calculation</h3>${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
   popup.document.close();
 }
 document.querySelector('#navigation').addEventListener('click',(event)=>{const item=event.target.closest('[data-page]');if(item)navigate(item.dataset.page);});
