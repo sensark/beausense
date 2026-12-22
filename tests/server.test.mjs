@@ -194,6 +194,10 @@ test('server sets up owner, protects studio data, persists records and logs out'
     const managerCookie = managerLogin.headers.get('set-cookie').split(';')[0];
     assert.equal((await request(`/api/state?branchId=${branchId}`, {}, managerCookie)).status, 403);
     assert.equal((await request('/api/branches/summary', {}, managerCookie)).status, 403);
+    const phoneAccount=await request('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:'+91 98765 43210',password:'a-secure-phone-password',role:'Receptionist',branchIds:['main']})});
+    assert.equal(phoneAccount.status,201,await phoneAccount.clone().text());
+    const phoneLogin=await fetchWithHost(base,`branch-studio.localhost:${port}`,'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:'+91 (98765) 43210',password:'a-secure-phone-password'})});
+    assert.equal(phoneLogin.status,200,await phoneLogin.clone().text());
     const updateManager = await request(`/api/users/${managerId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'Manager', branchIds: [branchId] }) });
     assert.equal(updateManager.status, 200);
     assert.equal((await request(`/api/state?branchId=${branchId}`, {}, managerCookie)).status, 200);

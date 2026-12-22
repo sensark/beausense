@@ -36,7 +36,13 @@ function loadCelebrationHelpers(todayStr = '2026-11-28') {
     }
   };
 
+  const storage = new Map();
   const context = {
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    activeUser: { id: 1 },
+    activeBranchId: 'main',
+    JSON,
+    console,
     Math,
     Number,
     String,
@@ -171,6 +177,26 @@ test('celebration notifications start 7 days ahead by default and respect admin 
   assert.equal(elements['#notificationCount'].textContent, '2');
   assert.match(elements['#notificationList'].innerHTML, /Nine Days · Anniversary/);
   assert.match(elements['#notificationList'].innerHTML, /In 9d/);
+});
+
+test('reading a notification removes it from the bell but keeps its reminder', () => {
+  const { context, elements } = loadCelebrationHelpers('2026-11-28');
+  context.state.customers.push({ id: 'C1', name: 'Read me', birthday: '1990-11-28' });
+
+  context.renderNotifications();
+  const [item] = context.getReminderItems();
+  assert.match(elements['#notificationList'].innerHTML, /Read me · Birthday/);
+
+  context.markNotificationsRead([item.id]);
+
+  assert.equal(elements['#notificationCount'].hidden, true);
+  assert.match(elements['#notificationList'].innerHTML, /You’re all caught up/);
+  assert.equal(context.getReminderItems().some((reminder) => reminder.id === item.id), true);
+  assert.equal(context.state.reminderHistory.length, 0);
+
+  context.activeUser = { id: 2 };
+  context.renderNotifications();
+  assert.match(elements['#notificationList'].innerHTML, /Read me · Birthday/);
 });
 
 test('latest reminder action wins and stored appointment reminders are not duplicated', () => {

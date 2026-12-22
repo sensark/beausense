@@ -80,7 +80,8 @@ const platformSchema = [
   `CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     studio_id INT NOT NULL,
-    email VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NULL,
+    phone VARCHAR(40) NULL,
     password_salt VARCHAR(64) NOT NULL,
     password_hash VARCHAR(256) NOT NULL,
     role VARCHAR(32) NOT NULL DEFAULT 'Owner',
@@ -88,6 +89,7 @@ const platformSchema = [
     allowed_branch_ids VARCHAR(4000) NOT NULL DEFAULT '[]',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY users_email_idx (email),
+    UNIQUE KEY users_studio_phone_idx (studio_id, phone),
     CONSTRAINT users_studio_fk FOREIGN KEY (studio_id) REFERENCES studios(id)
   ) ${tableOptions}`,
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -193,6 +195,12 @@ const tenantSchema = [
   ) ${tableOptions}`
 ];
 for (const statement of platformSchema) await platformDatabase.exec(statement);
+const userEmailColumn=await platformDatabase.prepare("SHOW COLUMNS FROM users LIKE 'email'").get();
+if(userEmailColumn?.Null==='NO')await platformDatabase.exec('ALTER TABLE users MODIFY email VARCHAR(255) NULL');
+const userColumns=await platformDatabase.prepare("SHOW COLUMNS FROM users LIKE 'phone'").all();
+if(!userColumns.length)await platformDatabase.exec('ALTER TABLE users ADD COLUMN phone VARCHAR(40) NULL');
+const userPhoneIndex=await platformDatabase.prepare("SHOW INDEX FROM users WHERE Key_name='users_studio_phone_idx'").all();
+if(!userPhoneIndex.length)await platformDatabase.exec('ALTER TABLE users ADD UNIQUE KEY users_studio_phone_idx (studio_id, phone)');
 await platformDatabase.prepare("UPDATE studios SET name='Beau-Sense Platform' WHERE is_platform=1 AND name='Maison Platform'").run();
 
 async function initializeTenantSchema(tenantDatabase, studioId) {
@@ -264,8 +272,9 @@ const backupRetention = "backup_date < DATE_FORMAT(DATE_SUB(?, INTERVAL 30 DAY),
 const statements = {
   superAdminCount: platformDatabase.prepare("SELECT COUNT(*) AS count FROM users WHERE role='SuperAdmin'"),
   userByEmail: platformDatabase.prepare('SELECT id, studio_id, email, password_salt, password_hash, role, staff_name, allowed_branch_ids FROM users WHERE email = ?'),
-  usersByStudio: platformDatabase.prepare('SELECT id, email, role, staff_name, allowed_branch_ids, created_at FROM users WHERE studio_id = ? ORDER BY created_at, id'),
-  insertAccount: platformDatabase.prepare('INSERT INTO users(studio_id, email, password_salt, password_hash, role, staff_name, allowed_branch_ids) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+  userByPhoneInStudio: platformDatabase.prepare('SELECT id, studio_id, email, password_salt, password_hash, role, staff_name, allowed_branch_ids FROM users WHERE phone = ? AND studio_id = ?'),
+  usersByStudio: platformDatabase.prepare('SELECT id, email, phone, role, staff_name, allowed_branch_ids, created_at FROM users WHERE studio_id = ? ORDER BY created_at, id'),
+  insertAccount: platformDatabase.prepare('INSERT INTO users(studio_id, email, phone, password_salt, password_hash, role, staff_name, allowed_branch_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   updateAccountAccess: platformDatabase.prepare('UPDATE users SET role = ?, allowed_branch_ids = ? WHERE id = ? AND studio_id = ?'),
   deleteAccount: platformDatabase.prepare('DELETE FROM users WHERE id = ? AND studio_id = ?'),
   insertStudio: platformDatabase.prepare('INSERT INTO studios(name,slug,status,logo_data,modules_json,tenant_db_name,tenant_db_user,tenant_db_password_enc,is_platform) VALUES (?,?,?,?,?,?,?,?,0)'),
@@ -418,6 +427,13 @@ function sessionCookie(token, maxAge) {
 function validateCredentials(email, password) {
   if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return 'Enter a valid email address.';
   if (typeof password !== 'string' || password.length < 12 || password.length > 200) return 'Password must be between 12 and 200 characters.';
+  return '';
+}
+function validateTeamCredentials(email, phone, password) {
+  if(!email&&!phone)return 'Enter an email address or phone number.';
+  if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return 'Enter a valid email address.';
+  if(phone&&!/^\d{7,15}$/.test(phone))return 'Enter a valid phone number.';
+  if(typeof password!=='string'||password.length<12||password.length>200)return 'Password must be between 12 and 200 characters.';
   return '';
 }
 
@@ -920,15 +936,20 @@ async function handle(request, response) {
       if(context.kind==='tenant'&&!context.tenant)return json(response,404,{error:'No parlour is configured for this subdomain.'});
       if(context.kind==='tenant'&&context.tenant.status!=='active')return json(response,403,{error:'This parlour account is currently suspended.'});
       const body = await readBody(request);
-      if (typeof body.email !== 'string' || typeof body.password !== 'string') return json(response, 400, { error: 'Email and password are required.' });
-      const user = await statements.userByEmail.get(body.email.trim().toLowerCase());
+      const identifier=typeof body.identifier==='string'?body.identifier.trim():typeof body.email==='string'?body.email.trim():'';
+      if (!identifier || typeof body.password !== 'string') return json(response, 400, { error: 'Email or phone and password are required.' });
+      let user = await statements.userByEmail.get(identifier.toLowerCase());
+      if(!user&&context.kind==='tenant'){
+        const phone=identifier.replace(/\D/g,'');
+        if(/^\d{7,15}$/.test(phone))user=await statements.userByPhoneInStudio.get(phone,context.tenant.id);
+      }
       const candidate = passwordHash(body.password.slice(0, 200), user?.password_salt || 'beau-sense-invalid-user-salt');
       const correct = user ? timingSafeEqual(Buffer.from(candidate, 'hex'), Buffer.from(user.password_hash, 'hex')) : false;
       if (!correct) return json(response, 401, { error: 'Email or password is incorrect.' });
       if(context.kind==='admin'&&user.role!=='SuperAdmin')return json(response,403,{error:'Use the parlour subdomain assigned to this account.'});
       if(context.kind==='tenant'&&(user.role==='SuperAdmin'||user.studio_id!==context.tenant.id))return json(response,403,{error:'These credentials do not belong to this parlour.'});
       const session = await createSession(user.id);
-      return json(response, 200, { user: { email: user.email, role: user.role, staffName:user.staff_name, allowedBranchIds:JSON.parse(user.allowed_branch_ids||'[]'), studioName: user.studio_name } }, { 'Set-Cookie': sessionCookie(session.token, Math.floor(sessionDuration / 1000)) });
+      return json(response, 200, { user: { id: user.id, email: user.email, role: user.role, staffName:user.staff_name, allowedBranchIds:JSON.parse(user.allowed_branch_ids||'[]'), studioName: user.studio_name } }, { 'Set-Cookie': sessionCookie(session.token, Math.floor(sessionDuration / 1000)) });
     }
 
     if (request.method === 'POST' && pathname === '/api/logout') {
@@ -946,7 +967,7 @@ async function handle(request, response) {
     if(context.kind==='admin'&&user.role!=='SuperAdmin')return json(response,403,{error:'A Super Admin account is required on the admin host.'});
     if(context.kind==='tenant'&&(user.role==='SuperAdmin'||user.studio_id!==context.tenant.id))return json(response,403,{error:'This session does not belong to the requested parlour.'});
     if (request.method === 'GET' && pathname === '/api/session') {
-      return json(response, 200, { user: { email: user.email, role: user.role, staffName:user.staff_name, allowedBranchIds:JSON.parse(user.allowed_branch_ids||'[]'), studioName: user.studio_name, enabledModules:context.kind==='tenant'?await modulesForStudio(user.studio_id):[] } });
+      return json(response, 200, { user: { id: user.id, email: user.email, role: user.role, staffName:user.staff_name, allowedBranchIds:JSON.parse(user.allowed_branch_ids||'[]'), studioName: user.studio_name, enabledModules:context.kind==='tenant'?await modulesForStudio(user.studio_id):[] } });
     }
     if(pathname==='/api/whatsapp/config'&&context.kind==='tenant') {
       if(user.role!=='Owner')return json(response,403,{error:'Only the owner can manage WhatsApp integration settings.'});
@@ -1219,7 +1240,8 @@ async function handle(request, response) {
       if(user.role!=='Owner')return json(response,403,{error:'Only the owner can create sign-in accounts.'});
       const body=await readBody(request);
       const email=typeof body.email==='string'?body.email.trim().toLowerCase():'';
-      const validation=validateCredentials(email,body.password);
+      const phone=typeof body.phone==='string'?body.phone.replace(/\D/g,''):'';
+      const validation=validateTeamCredentials(email,phone,body.password);
       if(validation)return json(response,400,{error:validation});
       if(!['Manager','Receptionist'].includes(body.role))return json(response,400,{error:'Choose the Manager or Receptionist role.'});
       const staffName=typeof body.staffName==='string'?body.staffName.trim().slice(0,100):'';
@@ -1229,9 +1251,9 @@ async function handle(request, response) {
       const allowedBranches=requestedBranches.length?requestedBranches:activeBranches.slice(0,1);
       if(!allowedBranches.length||allowedBranches.some((id)=>!activeBranches.includes(id)))return json(response,400,{error:'Select one or more active branches for this account.'});
       const salt=randomBytes(16).toString('hex');
-      try{await statements.insertAccount.run(user.studio_id,email,salt,passwordHash(body.password,salt),body.role,staffName,JSON.stringify(allowedBranches));}
-      catch(error){if(error.code==='ER_DUP_ENTRY')return json(response,409,{error:'That email already has an account.'});throw error;}
-      return json(response,201,{user:(await statements.usersByStudio.all(user.studio_id)).find((account)=>account.email===email)});
+      try{await statements.insertAccount.run(user.studio_id,email||null,phone||null,salt,passwordHash(body.password,salt),body.role,staffName,JSON.stringify(allowedBranches));}
+      catch(error){if(error.code==='ER_DUP_ENTRY')return json(response,409,{error:'That email or phone already has an account.'});throw error;}
+      return json(response,201,{user:(await statements.usersByStudio.all(user.studio_id)).find((account)=>(email&&account.email===email)||(phone&&account.phone===phone))});
     }
     const userRoute=pathname.match(/^\/api\/users\/(\d+)$/);
     if(userRoute&&request.method==='PATCH'){

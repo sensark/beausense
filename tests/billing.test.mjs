@@ -199,6 +199,66 @@ function mountPreview(context, values, memberships = [], services = ['Haircut'])
   };
 }
 
+test('bill breakup always shows discounts and explains when a requested discount cannot apply', () => {
+  const { context } = loadBillingHelpers();
+  context.state.services = [
+    { name: 'Face Detan', priceType: 'Fixed', fixedPrice: 300, discountAllowed: true },
+    { name: 'Full hand detan', priceType: 'Fixed', fixedPrice: 500, discountAllowed: true }
+  ];
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', discountType: 'Percent (%)',
+    taxPercent: '0', paymentMode: 'Credit', paid: '0', date: '28 11 2026'
+  };
+  const preview = mountPreview(context, values, [], ['Face Detan', 'Full hand detan']);
+  assert.match(preview.breakup.innerHTML, /Subtotal<\/span><strong>₹800/);
+  assert.match(preview.breakup.innerHTML, /Total discounts<\/span><strong>₹0/);
+  assert.match(preview.breakup.innerHTML, /No discount applied/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹800/);
+
+  values.discount = '10';
+  preview.update();
+  assert.match(preview.breakup.innerHTML, /Total discounts<\/span><strong>− ₹80/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹720/);
+
+  context.state.services.forEach((service)=>{service.discountAllowed=false;});
+  preview.update();
+  assert.match(preview.breakup.innerHTML, /Total discounts<\/span><strong>₹0/);
+  assert.match(preview.breakup.innerHTML, /requested discount is ₹0/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹800/);
+});
+
+test('bill breakup shows membership and other discounts or identifies excluded services', () => {
+  const { context } = loadBillingHelpers();
+  context.state.services = [
+    { name: 'Face Detan', priceType: 'Fixed', fixedPrice: 300, discountAllowed: true },
+    { name: 'Full hand detan', priceType: 'Fixed', fixedPrice: 500, discountAllowed: true },
+    { name: 'Half leg detan', priceType: 'Fixed', fixedPrice: 600, discountAllowed: true }
+  ];
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', membershipDiscount: '5',
+    offer: 'No offer', discount: '10', discountType: 'Percent (%)',
+    taxPercent: '18', paymentMode: 'Credit', paid: '0', date: '28 11 2026'
+  };
+  const preview = mountPreview(context, values, [], context.state.services.map((service) => service.name));
+  assert.match(preview.breakup.innerHTML, /Membership discount \(5%\)<\/span><strong>− ₹70/);
+  assert.match(preview.breakup.innerHTML, /Other discount \(10%\)<\/span><strong>− ₹133/);
+  assert.match(preview.breakup.innerHTML, /Total discounts<\/span><strong>− ₹203/);
+  assert.match(preview.breakup.innerHTML, /GST \/ tax \(18%\)<\/span><strong>₹215\.46/);
+  assert.match(preview.breakup.innerHTML, /Total payable<\/span><strong>₹1,412/);
+
+  context.state.services.forEach((service) => { service.discountAllowed = false; });
+  preview.update();
+  const html = preview.breakup.innerHTML;
+  assert.match(html, /Membership discount \(5%\)<\/span><strong>₹0/);
+  assert.match(html, /Other discount \(10%\)<\/span><strong>₹0/);
+  assert.match(html, /Discounts are not allowed for: Face Detan, Full hand detan, Half leg detan/);
+  assert.match(html, /Services & pricing, edit the services and set Allow discounts\? to Yes/);
+  assert.ok(html.indexOf('requested discount is ₹0') < html.indexOf('bill-breakup-rows'));
+});
+
 test('bill preview shows the full stacked discount calculation', () => {
   const { context } = loadBillingHelpers();
   const member = { name: 'Glam', customer: 'Asha', type: 'Package', packageId: 'PK-1', remainingSessions: 2, sessionValue: 200 };
@@ -239,6 +299,7 @@ test('preview shows item and flat offer discounts without discounting ineligible
   };
   const preview = mountPreview(context, values, [], ['Haircut', 'Hair Spa']);
   assert.match(preview.itemDiscounts.innerHTML, /Hair Spa[\s\S]*Discounts not allowed/);
+  assert.match(preview.breakup.innerHTML, /Hair Spa <small>\(Service · discounts not allowed\)/);
   assert.match(preview.breakup.innerHTML, /Item discounts<\/span><strong>− ₹74\.9/);
   assert.match(preview.breakup.innerHTML, /Offer · Festive 10%<\/span><strong>− ₹50/);
   assert.match(preview.breakup.innerHTML, /Other discount \(10%\)<\/span><strong>− ₹107\.41/);
@@ -363,6 +424,57 @@ test('creating a bill saves the calculated membership and manual discounts', asy
   assert.equal(bill.discount, 94.85);
   assert.equal(bill.total, 404);
   assert.equal(bill.due, 404);
+});
+
+test('bill creation rejects an unapplied requested discount and permits retry', async () => {
+  const { context, forms } = loadBillingHelpers();
+  context.state.services[0].discountAllowed = false;
+  context.openBillForm();
+  const form = { services: ['Haircut'], querySelector: () => ({}), querySelectorAll: () => [] };
+  const values = {
+    customer: 'Asha', date: '2026-11-28', dueDate: '', staff: 'Sana',
+    hair: '', product: 'No product', quantity: '1',
+    membership: 'No membership or package', membershipDiscount: '0',
+    offer: 'No offer', discount: '10', discountType: 'Percent (%)',
+    taxPercent: '0', paymentMode: 'Credit', paid: '0'
+  };
+  await forms[0][4](values, form);
+  assert.match(context.lastFormError, /requested discount is ₹0/);
+  assert.equal(context.state.bills.length, 0);
+
+  context.state.services[0].discountAllowed = true;
+  await forms[0][4](values, form);
+  assert.equal(context.state.bills[0].discount, 49.9);
+  assert.equal(context.state.bills[0].total, 449);
+});
+
+test('bill validation rejects item discounts that round to zero', () => {
+  const { context } = loadBillingHelpers();
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', membershipDiscount: '0',
+    offer: 'No offer', discount: '0', taxPercent: '0', paymentMode: 'Credit', paid: '0',
+    itemDiscountKey_0: 'Service:Haircut', itemDiscount_0: '0.001', itemDiscountType_0: 'Flat (₹)'
+  };
+  assert.match(context.calculateBillBreakup(values, ['Haircut'], []).error, /discount for Haircut rounds to ₹0/);
+});
+
+test('bill validation catches unapplied membership and legacy offer discounts', () => {
+  const { context } = loadBillingHelpers();
+  const values = {
+    customer: 'Asha', hair: '', product: 'No product', membershipDiscount: '10',
+    offer: 'No offer', discount: '0', taxPercent: '0', paymentMode: 'Credit', paid: '0', date: '2026-11-28'
+  };
+  context.state.services[0].discountAllowed = false;
+  assert.match(context.calculateBillBreakup(values, ['Haircut'], []).error, /requested discount is ₹0/);
+
+  context.state.services[0].discountAllowed = true;
+  delete context.state.offers[0].discountValue;
+  context.state.offers[0].benefit = '10% off';
+  values.membershipDiscount = '100';
+  values.offer = 'Festive 10%';
+  const calc = context.calculateBillBreakup(values, ['Haircut'], []);
+  assert.equal(calc.membershipAmount, 499);
+  assert.match(calc.error, /requested discount is ₹0/);
 });
 
 test('billing an appointment preserves its assigned employee even if absent from the team list', () => {
@@ -812,13 +924,28 @@ test('printed and PDF bills omit the employee while retaining other bill details
     assert.match(printed, /Asha/);
     assert.match(printed, /Haircut/);
     assert.match(printed, /₹499/);
+    assert.match(printed, /Total discounts<\/span><strong>₹0/);
   }
   context.billPdfFile(bill);
   assert.ok(canvasTexts.includes('Client: Asha'));
   assert.ok(canvasTexts.includes('Haircut × 1'));
   assert.ok(canvasTexts.includes('₹499'));
+  assert.ok(canvasTexts.includes('Total discounts'));
+  assert.ok(canvasTexts.includes('₹0'));
   assert.equal(canvasTexts.some((text) => /Employee Nisha|Beautician/.test(text)), false);
   assert.equal(bill.staff, 'Employee Nisha');
+});
+
+test('printed legacy bills total recorded discount components when the total is absent', () => {
+  const { context, getLastPrintedHtml } = loadBillingHelpers();
+  context.state.bills.push({
+    id: 'B-LEGACY-COMPONENTS', date: '2026-11-28', customer: 'Asha',
+    lineItems: [{ type: 'Service', name: 'Haircut', quantity: 1, unitPrice: 499 }],
+    subtotal: 499, itemDiscount: 30, otherDiscount: 20,
+    total: 449, paid: 0, due: 449, paymentMode: 'Credit'
+  });
+  context.printBill('B-LEGACY-COMPONENTS');
+  assert.match(getLastPrintedHtml(), /Total discounts<\/span><strong>− ₹50/);
 });
 
 test('retail products require a positive retail price and can be edited in inventory', () => {

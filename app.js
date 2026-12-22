@@ -408,7 +408,7 @@ function renderAuth(_needsSetup, errorMessage = '') {
   root.classList.remove('platform-mode');
   const name=tenantContext?.name||'Parlour';
   const logo=tenantContext?.logoData?`<img class="auth-logo" src="${tenantContext.logoData}" alt="">`:'b<span>.</span>';
-  root.innerHTML = `<section class="auth-card"><div class="auth-brand"><span class="brand-mark ${tenantContext?.logoData?'has-logo':''}">${logo}</span><span class="brand-copy"><strong>${esc(name)}</strong><small>BEAUTY STUDIO</small></span></div><div class="eyebrow">PARLOUR SIGN-IN</div><h1>Welcome back.</h1><p>Sign in to continue to your parlour workspace.</p>${tenantContext?.status==='suspended'?'<p class="auth-message">This parlour account is currently suspended. Please contact the platform administrator.</p>':`<form id="authForm"><div class="form-field"><label>Email address</label><input class="form-control" type="email" name="email" required autocomplete="username"></div><div class="form-field"><label>Password</label><input class="form-control" type="password" name="password" required maxlength="200" autocomplete="current-password"></div><p class="auth-message" id="authMessage">${esc(errorMessage)}</p><button class="button primary" type="submit">Sign in</button></form>`}<div class="auth-footnote">Need access? Contact your parlour administrator.</div></section>`;
+  root.innerHTML = `<section class="auth-card"><div class="auth-brand"><span class="brand-mark ${tenantContext?.logoData?'has-logo':''}">${logo}</span><span class="brand-copy"><strong>${esc(name)}</strong><small>BEAUTY STUDIO</small></span></div><div class="eyebrow">PARLOUR SIGN-IN</div><h1>Welcome back.</h1><p>Sign in to continue to your parlour workspace.</p>${tenantContext?.status==='suspended'?'<p class="auth-message">This parlour account is currently suspended. Please contact the platform administrator.</p>':`<form id="authForm"><div class="form-field"><label>Email or phone</label><input class="form-control" type="text" name="email" required autocomplete="username"></div><div class="form-field"><label>Password</label><input class="form-control" type="password" name="password" required maxlength="200" autocomplete="current-password"></div><p class="auth-message" id="authMessage">${esc(errorMessage)}</p><button class="button primary" type="submit">Sign in</button></form>`}<div class="auth-footnote">Need access? Contact your parlour administrator.</div></section>`;
   const form=root.querySelector('#authForm');
   if(!form)return;
   form.addEventListener('submit', async (event) => {
@@ -796,6 +796,21 @@ function celebrationNotifyDaysAhead() {
   const parsed=Number(configured);
   return configured!==undefined&&configured!==''&&Number.isFinite(parsed)&&parsed>=0?parsed:7;
 }
+let shownNotificationIds=[];
+// Read state is personal, so it stays with the signed-in user instead of the shared studio records.
+function notificationReadKey() {
+  return `maison-read-notifications:${activeUser?.id??activeUser?.email??''}:${activeBranchId}`;
+}
+function readNotificationIds() {
+  try{return new Set(JSON.parse(localStorage.getItem(notificationReadKey())||'[]'));}
+  catch(error){console.error('Could not restore read notifications.',error);return new Set();}
+}
+function markNotificationsRead(ids) {
+  if(!ids.length)return;
+  try{localStorage.setItem(notificationReadKey(),JSON.stringify([...new Set([...readNotificationIds(),...ids])]));}
+  catch(error){console.error('Could not save read notifications.',error);}
+  renderNotifications();
+}
 function renderNotifications() {
   const todayDate=dateISO();
   const notifyAhead=celebrationNotifyDaysAhead();
@@ -807,7 +822,9 @@ function renderNotifications() {
     if(item.type==='Birthday'||item.type==='Anniversary') return daysBetween(todayDate,item.date)<=notifyAhead;
     return item.date<=todayDate;
   };
-  const items=getReminderItems().filter(isNotificationItem);
+  const readItems=readNotificationIds();
+  const items=getReminderItems().filter((item)=>!readItems.has(item.id)&&isNotificationItem(item));
+  shownNotificationIds=items.map((item)=>item.id);
   const dueCount=items.filter(isActionableNotification).length;
   const button=document.querySelector('#notificationButton');
   const count=document.querySelector('#notificationCount');
@@ -1401,11 +1418,11 @@ async function mountUserManagement() {
   try{
     const {users}=await apiRequest('/api/users');
     if(!table.isConnected)return;
-    table.innerHTML=`<table class="data-table"><thead><tr><th>Email</th><th>Role</th><th>Branches</th><th>Created</th><th></th></tr></thead><tbody>${users.map((user)=>{
+    table.innerHTML=`<table class="data-table"><thead><tr><th>Email / phone</th><th>Role</th><th>Branches</th><th>Created</th><th></th></tr></thead><tbody>${users.map((user)=>{
       let ids=[];try{ids=JSON.parse(user.allowed_branch_ids||'[]');}catch(error){console.error(`Invalid branch assignments for ${user.email}.`,error);}
       if(!ids.length)ids=[branchList.find((branch)=>branch.isPrimary)?.id].filter(Boolean);
       const assigned=branchList.filter((branch)=>ids.includes(branch.id)).map((branch)=>branch.name).join(', ')||'No active branch';
-      return `<tr><td>${esc(user.email)}</td><td>${esc(user.role)}</td><td>${esc(assigned)}</td><td>${fmtDate(String(user.created_at||'').slice(0,10),{month:'short',day:'numeric',year:'numeric'})}</td><td>${user.id===activeUser.id?'Current account':`<button class="button small" data-user-edit="${user.id}">Edit access</button> <button class="button small danger" data-user-delete="${user.id}">Remove</button>`}</td></tr>`;
+      return `<tr><td>${esc(user.email||'')}${user.phone?`<br>${esc(user.phone)}`:''}</td><td>${esc(user.role)}</td><td>${esc(assigned)}</td><td>${fmtDate(String(user.created_at||'').slice(0,10),{month:'short',day:'numeric',year:'numeric'})}</td><td>${user.id===activeUser.id?'Current account':`<button class="button small" data-user-edit="${user.id}">Edit access</button> <button class="button small danger" data-user-delete="${user.id}">Remove</button>`}</td></tr>`;
     }).join('')||'<tr><td colspan="5"><div class="empty-state">No team accounts created yet.</div></td></tr>'}</tbody></table>`;
     mountTablePagination(table);
     table.querySelectorAll('[data-user-edit]').forEach((button)=>button.addEventListener('click',()=>{
@@ -1426,7 +1443,7 @@ function openUserForm(account=null) {
   let assigned=[];try{assigned=JSON.parse(account?.allowed_branch_ids||'[]');}catch(error){console.error(`Invalid branch assignments for ${account?.email||'new account'}.`,error);}
   if(account&&!assigned.length)assigned=[branchList.find((branch)=>branch.isPrimary)?.id].filter(Boolean);
   const choices=branchList.filter((branch)=>branch.active).map((branch)=>`<option value="${esc(branch.id)}" ${assigned.includes(branch.id)?'selected':''}>${esc(branch.name)}</option>`).join('');
-  const content=`<div class="form-grid">${account?'':`${field('Email address','email','email',null,'',true)}${field('Temporary password','password','password',null,'',true,'At least 12 characters. Share it directly and ask the user to change it out of band.')}`}${field('Role','role',null,['Manager','Receptionist'],account?.role||'Receptionist',true)}<div class="form-field full"><label>Assigned branches</label><select class="form-control" name="branchIds" multiple size="4" required>${choices}</select><span class="form-hint">Search for branches, then select any number.</span></div></div>`;
+  const content=`<div class="form-grid">${account?'':`${field('Email address (optional)','email','email',null,'',false)}${field('Phone number (optional)','phone','tel',null,'',false)}<span class="form-hint">Enter an email, a phone number, or both for sign-in.</span>${field('Temporary password','password','password',null,'',true,'At least 12 characters. Share it directly and ask the user to change it out of band.')}`}${field('Role','role',null,['Manager','Receptionist'],account?.role||'Receptionist',true)}<div class="form-field full"><label>Assigned branches</label><select class="form-control" name="branchIds" multiple size="4" required>${choices}</select><span class="form-hint">Search for branches, then select any number.</span></div></div>`;
   modalForm(account?'Update account access':'Create a team sign-in',account?`Choose the role and branches available to ${account.email}.`:'Give an individual a password, role and permitted branch access.',content,account?'Save access':'Create account',async(data,form)=>{
     data.branchIds=[...form.querySelector('[name="branchIds"]').selectedOptions].map((item)=>item.value);
     if(!data.branchIds.length)return showFormError('Assign the account to at least one branch.');
@@ -2460,6 +2477,7 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
     const discountAmount = item.discountAllowed !== false && discountInput > 0
       ? roundCurrencyAmount(discountType === 'Percent (%)' ? Math.min(lineGross, lineGross * Math.min(100, discountInput) / 100) : Math.min(lineGross, Math.max(0, discountInput)))
       : 0;
+    if (!error && discountInput > 0 && discountAmount === 0) error = `The discount for ${item.name} rounds to ₹0. Enter a larger amount.`;
     item.discountInput = discountInput;
     item.discountType = discountType;
     item.discountAmount = discountAmount;
@@ -2470,6 +2488,7 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
   if (!error && member && member.customer !== data.customer) error = 'The selected membership or package belongs to another customer.';
   if (!error && member && data.date && ((member.issueDate && data.date < member.issueDate) || (member.purchaseDate && data.date < member.purchaseDate) || (member.expiry && data.date > member.expiry))) error = 'This membership or package is not active on the bill date.';
   const offer = state.offers.find((item) => item.name === data.offer);
+  const offerValue = Number(offer?.discountValue ?? ((offer?.benefit || '').match(/(\d+(?:\.\d+)?)/)?.[1] || 0));
   const packageRedeemed = data.redeemPackage === 'Yes' && member?.type === 'Package';
   if (!error && data.redeemPackage === 'Yes' && member?.type !== 'Package') error = 'Choose an active package before redeeming a session.';
   const keepingExistingSession = Boolean(packageRedeemed && existingRedemptionMemberId && String(member?.id || '') === String(existingRedemptionMemberId));
@@ -2505,9 +2524,8 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
           const packageReduction = packageRedeemed && includedService && eligibleOfferLines.some((item) => item.name === includedService) ? Math.min(eligibleGross, packageAdjustment) : 0;
           const eligibleAfterPackage = Math.max(0, eligibleGross - packageReduction);
           const offerBase = Math.max(0, eligibleAfterPackage - (baseAfterPackage > 0 ? membershipAmount * eligibleAfterPackage / baseAfterPackage : 0));
-          const configuredValue = Number(offer.discountValue ?? ((offer.benefit || '').match(/(\d+(?:\.\d+)?)/)?.[1] || 0));
-          if (!error && (!Number.isFinite(configuredValue) || configuredValue < 0 || (offer.discountType !== 'Flat amount' && configuredValue > 100))) error = 'The selected offer has an invalid discount value.';
-          offerAmount = roundCurrencyAmount(offer.discountType === 'Flat amount' ? Math.min(configuredValue, offerBase) : offerBase * Math.min(100, configuredValue) / 100);
+          if (!error && (!Number.isFinite(offerValue) || offerValue < 0 || (offer.discountType !== 'Flat amount' && offerValue > 100))) error = 'The selected offer has an invalid discount value.';
+          offerAmount = roundCurrencyAmount(offer.discountType === 'Flat amount' ? Math.min(offerValue, offerBase) : offerBase * Math.min(100, offerValue) / 100);
         }
       }
     }
@@ -2522,6 +2540,17 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
   const taxPercent = Number(data.taxPercent || 0);
   if (!error && ([membershipRate, otherDiscount, taxPercent].some((value) => !Number.isFinite(value) || value < 0) || membershipRate > 100 || taxPercent > 100)) {
     error = 'Discount and tax percentages must be between 0 and 100.';
+  }
+  if (!error && (
+    otherDiscountInput > 0 && otherDiscount === 0 ||
+    membershipRate > 0 && membershipAmount === 0 ||
+    offerValue > 0 && offerAmount === 0
+  )) {
+    const excludedServices = lineItems.filter((item) => item.discountAllowed === false).map((item) => item.name);
+    const reason = excludedServices.length && !lineItems.some((item) => item.discountAllowed !== false)
+      ? `Discounts are not allowed for: ${excludedServices.join(', ')}. In Services & pricing, edit the services and set Allow discounts? to Yes.`
+      : 'Check whether an eligible amount remains after other discounts or package adjustments, or enter a larger discount.';
+    error = `A requested discount is ₹0. ${reason}`;
   }
   if (!error && discount > subtotal) error = 'Discounts cannot exceed the service and product amount.';
   const taxable = roundCurrencyAmount(Math.max(0, subtotal - discount));
@@ -2540,6 +2569,9 @@ function calculateBillBreakup(data, services, memberships, options = {}) {
   const due = roundCurrencyAmount(Math.max(0, total - netPaid));
   return { error, lineItems, subtotal, itemDiscount, packageAdjustment, membershipRate, membershipAmount, offer, offerAmount, otherDiscount, discount, taxable, taxPercent, tax, rawTotal, total, roundOff, paid, due, splitValues, product, quantity, packageRedeemed, member, includedService };
 }
+function billDiscountTotal(bill) {
+  return Number(bill.discount??(Number(bill.itemDiscount||0)+Number(bill.packageAdjustment||0)+Number(bill.membershipDiscount||0)+Number(bill.offerDiscount||0)+Number(bill.otherDiscount||0)));
+}
 function billDiscountBreakdown(bill) {
   const itemDiscount = Number(bill.itemDiscount || 0);
   const packageAdjustment = Number(bill.packageAdjustment || 0);
@@ -2549,7 +2581,7 @@ function billDiscountBreakdown(bill) {
   if (itemDiscount > 0) breakdown.push({ label: 'Item discounts', amount: itemDiscount });
   if (membershipDiscount > 0) breakdown.push({ label: 'Membership discount', amount: membershipDiscount });
   if (offerDiscount > 0) breakdown.push({ label: bill.offerName ? `Offer · ${bill.offerName}` : 'Offer discount', amount: offerDiscount });
-  const recordedDiscount=Number(bill.discount??(itemDiscount+packageAdjustment+membershipDiscount+offerDiscount+Number(bill.otherDiscount||0)));
+  const recordedDiscount=billDiscountTotal(bill);
   const unclassifiedDiscount=Math.max(0,recordedDiscount-itemDiscount-packageAdjustment-membershipDiscount-offerDiscount);
   if(unclassifiedDiscount>0)breakdown.push({label:Number(bill.otherDiscount||0)>0?'Other discount':'Discounts',amount:unclassifiedDiscount});
   return breakdown;
@@ -2623,19 +2655,20 @@ function mountBillFormPreview(billForm, memberships, options = {}) {
     if(billDateInput)data.date=billDate||'';
     const calc=calculateBillBreakup(data,services,memberships,calcOptions);
     if(billDateInput&&!billDate)calc.error='Enter a valid bill date.';
-    const itemsHtml=calc.lineItems.map((item)=>`<div class="bill-breakup-row"><span>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''} <small>(${esc(item.type)}${item.discountAmount>0?` · − ${currency(item.discountAmount)} item discount`:''})</small></span><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('');
+    const itemsHtml=calc.lineItems.map((item)=>`<div class="bill-breakup-row"><span>${esc(item.name)}${item.quantity>1?` × ${item.quantity}`:''} <small>(${esc(item.type)}${item.discountAllowed===false?' · discounts not allowed':''}${item.discountAmount>0?` · − ${currency(item.discountAmount)} item discount`:''})</small></span><strong>${currency(item.quantity*item.unitPrice)}</strong></div>`).join('');
     const discountRows=[];
     if(calc.itemDiscount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Item discounts</span><strong>− ${currency(calc.itemDiscount)}</strong></div>`);
     if(calc.packageAdjustment>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Package adjustment</span><strong>− ${currency(calc.packageAdjustment)}</strong></div>`);
-    if(calc.membershipAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Membership discount (${calc.membershipRate}%)</span><strong>− ${currency(calc.membershipAmount)}</strong></div>`);
+    if(calc.membershipRate>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Membership discount (${calc.membershipRate}%)</span><strong>${calc.membershipAmount>0?'− ':''}${currency(calc.membershipAmount)}</strong></div>`);
     if(calc.offerAmount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Offer · ${esc(calc.offer?.name||'Discount')}</span><strong>− ${currency(calc.offerAmount)}</strong></div>`);
-    if(calc.otherDiscount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Other discount${data.discountType==='Percent (%)'?` (${Number(data.discount||0)}%)`:''}</span><strong>− ${currency(calc.otherDiscount)}</strong></div>`);
-    if(calc.discount>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Total discounts</span><strong>− ${currency(calc.discount)}</strong></div>`);
+    if(Number(data.discount)>0) discountRows.push(`<div class="bill-breakup-row is-discount"><span>Other discount${data.discountType==='Percent (%)'?` (${Number(data.discount||0)}%)`:''}</span><strong>${calc.otherDiscount>0?'− ':''}${currency(calc.otherDiscount)}</strong></div>`);
+    discountRows.push(`<div class="bill-breakup-row is-discount"><span>Total discounts</span><strong>${calc.discount>0?'− ':''}${currency(calc.discount)}</strong></div>`);
     const taxRow=calc.tax>0||calc.taxPercent>0?`<div class="bill-breakup-row"><span>GST / tax (${calc.taxPercent}%)</span><strong>${currency(calc.tax)}</strong></div>`:'';
     const roundOffRow=calc.roundOff>0?`<div class="bill-breakup-row is-discount"><span>Round-off adjustment</span><strong>− ${currency(calc.roundOff)}</strong></div>`:'';
     const refundedRow=Number(refundedAmount||0)>0?`<div class="bill-breakup-row is-discount"><span>Refunded</span><strong>− ${currency(refundedAmount)}</strong></div>`:'';
-    const noteHtml=calc.error?`<p class="bill-breakup-note">${esc(calc.error)}</p>`:'';
-    breakupEl.innerHTML=`<div class="bill-breakup-header"><strong>Bill breakup</strong><span>Confirm amounts before saving & printing</span></div><div class="bill-breakup-rows">${itemsHtml}<div class="bill-breakup-row is-subtotal"><span>Subtotal</span><strong>${currency(calc.subtotal)}</strong></div>${discountRows.join('')}${taxRow}${roundOffRow}<div class="bill-breakup-row is-total"><span>Total payable</span><strong>${currency(calc.total)}</strong></div><div class="bill-breakup-row is-payment"><span>Amount received · ${esc(data.paymentMode||'UPI')}</span><strong>${currency(calc.paid)}</strong></div>${refundedRow}<div class="bill-breakup-row is-payment"><span>Balance due</span><strong>${currency(calc.due)}</strong></div></div>${noteHtml}`;
+    const note=calc.error||(calc.lineItems.length&&calc.discount===0?'No discount applied. Enter an item-specific, membership or other discount, or choose an offer above.':'');
+    const noteHtml=note?`<p class="bill-breakup-note">${esc(note)}</p>`:'';
+    breakupEl.innerHTML=`<div class="bill-breakup-header"><strong>Bill breakup</strong><span>Confirm amounts before saving & printing</span></div>${noteHtml}<div class="bill-breakup-rows">${itemsHtml}<div class="bill-breakup-row is-subtotal"><span>Subtotal</span><strong>${currency(calc.subtotal)}</strong></div>${discountRows.join('')}${taxRow}${roundOffRow}<div class="bill-breakup-row is-total"><span>Total payable</span><strong>${currency(calc.total)}</strong></div><div class="bill-breakup-row is-payment"><span>Amount received · ${esc(data.paymentMode||'UPI')}</span><strong>${currency(calc.paid)}</strong></div>${refundedRow}<div class="bill-breakup-row is-payment"><span>Balance due</span><strong>${currency(calc.due)}</strong></div></div>`;
   };
   if(autoCelebrationOffer){
     applyCelebrationOfferForCustomer();
@@ -4048,7 +4081,7 @@ function billPdfFile(bill) {
     {label:'Subtotal',amount:currency(bill.subtotal??bill.total)},
     ...(Number(bill.packageAdjustment||0)?[{label:'Package adjustment',amount:`− ${currency(bill.packageAdjustment)}`}]:[]),
     ...billDiscountBreakdown(bill).map((discount)=>({label:discount.label,amount:`− ${currency(discount.amount)}`})),
-    ...(Number(bill.discount||0)?[{label:'Total discounts',amount:`− ${currency(bill.discount)}`}]:[]),
+    {label:'Total discounts',amount:`${billDiscountTotal(bill)>0?'− ':''}${currency(billDiscountTotal(bill))}`},
     ...(Number(bill.tax||0)?[{label:`Tax (${Number(bill.taxPercent||0)}%)`,amount:currency(bill.tax)}]:[]),
     ...(Number(bill.roundOff||0)?[{label:'Round-off adjustment',amount:`− ${currency(bill.roundOff)}`}]:[]),
     {label:'Total',amount:currency(bill.total),total:true},
@@ -4150,7 +4183,7 @@ function printBill(id,format='a4',targetWindow=null) {
   const lines=(bill.lineItems||[{type:'Service',name:bill.service,quantity:1,unitPrice:bill.subtotal??bill.total}]).map((item)=>`<div class="row"><span>${esc(item.name)} × ${Number(item.quantity||1)}<small>${esc(item.type)} · ${currency(item.unitPrice)} each${Number(item.discountAmount||0)>0?` · − ${currency(item.discountAmount)} discount`:''}</small></span><strong>${currency(Number(item.quantity||1)*Number(item.unitPrice||0))}</strong></div>`).join('');
   const payments=(bill.paymentSplits||[]).map((item)=>`${esc(item.mode)} ${currency(item.amount)}`).join(' · ')||`${esc(bill.paymentMode||'Payment')} · ${currency(bill.paid)}`;
   const paper=format==='thermal'?'@page{size:80mm auto;margin:4mm}body{max-width:72mm;padding:4mm;font-size:12px}.brand{font-size:22px}.row{padding:5px 0}.total{font-size:16px}':'@page{size:A4;margin:18mm}body{max-width:520px;padding:24px;font-size:14px}.row{padding:9px 0}.total{font-size:20px}';
-  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}${Number(bill.discount||0)?`<div class="row"><span>Total discounts</span><strong>− ${currency(bill.discount)}</strong></div>`:''}${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
+  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(bill.id)} · ${esc(settings.name)}</title><style>body{font-family:Arial,sans-serif;color:#29332d;margin:auto}.brand{font:28px Georgia,serif;color:#355a4d}.muted,small{color:#777}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}.row>span{display:flex;flex-direction:column}.total{font-weight:bold;border-top:2px solid #29332d}.thanks{text-align:center;margin-top:34px;color:#355a4d}@media print{body{print-color-adjust:exact}}${paper}</style></head><body><div class="brand">${esc(settings.name)}</div><p class="muted">${esc(settings.branch||'')} · ${esc(settings.phone||'')}</p><hr><h2>Service bill${bill.cancelled?' · CANCELLED':''}</h2><p>${esc(bill.id)} · ${fmtDate(bill.date,{month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Client:</strong> ${esc(bill.customer)} · ${esc(bill.mobile||currentCustomer(bill.customer)?.phone||'')}</p>${lines}<div class="row"><span>Subtotal</span><strong>${currency(bill.subtotal)}</strong></div>${Number(bill.packageAdjustment||0)?`<div class="row"><span>Package adjustment</span><strong>− ${currency(bill.packageAdjustment)}</strong></div>`:''}${billDiscountBreakdown(bill).map((discount)=>`<div class="row"><span>${esc(discount.label)}</span><strong>− ${currency(discount.amount)}</strong></div>`).join('')}<div class="row"><span>Total discounts</span><strong>${billDiscountTotal(bill)>0?'− ':''}${currency(billDiscountTotal(bill))}</strong></div>${Number(bill.tax||0)?`<div class="row"><span>Tax (${Number(bill.taxPercent||0)}%)</span><strong>${currency(bill.tax)}</strong></div>`:''}${Number(bill.roundOff||0)?`<div class="row"><span>Round-off adjustment</span><strong>− ${currency(bill.roundOff)}</strong></div>`:''}<div class="row total"><span>Total</span><strong>${currency(bill.total)}</strong></div><div class="row"><span>Payments · ${payments}</span><strong>${currency(bill.paid)}</strong></div><div class="row"><span>Balance due</span><strong>${currency(bill.due)}</strong></div>${bill.notes?`<p><strong>Note:</strong> ${esc(bill.notes)}</p>`:''}<p class="thanks">Thank you for making us part of your day.</p><script>window.print()<\/script></body></html>`);
   popup.document.close();
 }
 document.querySelector('#navigation').addEventListener('click',(event)=>{const item=event.target.closest('[data-page]');if(item)navigate(item.dataset.page);});
@@ -4200,13 +4233,16 @@ sidebarToggle.addEventListener('click',()=>{
 });
 const notificationButton=document.querySelector('#notificationButton');
 const notificationPanel=document.querySelector('#notificationPanel');
-function closeNotificationPanel() {
+function closeNotificationPanel({markRead=true}={}) {
+  const wasOpen=!notificationPanel.hidden;
   notificationPanel.hidden=true;
   notificationButton.setAttribute('aria-expanded','false');
+  if(wasOpen&&markRead)markNotificationsRead(shownNotificationIds);
 }
 notificationButton.addEventListener('click',()=>{
-  notificationPanel.hidden=!notificationPanel.hidden;
-  notificationButton.setAttribute('aria-expanded',String(!notificationPanel.hidden));
+  if(!notificationPanel.hidden)return closeNotificationPanel();
+  notificationPanel.hidden=false;
+  notificationButton.setAttribute('aria-expanded','true');
 });
 document.querySelector('#notificationPanel').addEventListener('click',(event)=>{
   if(event.target.closest('#notificationViewAll')){
@@ -4218,7 +4254,8 @@ document.querySelector('#notificationPanel').addEventListener('click',(event)=>{
   if(notification){
     const item=getReminderItems().find((reminder)=>reminder.id===notification.dataset.notificationReminder);
     if(item){
-      closeNotificationPanel();
+      closeNotificationPanel({markRead:false});
+      markNotificationsRead([item.id]);
       showNotificationDialog(item);
     }
   }
